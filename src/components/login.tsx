@@ -36,6 +36,11 @@ export function Login({
       } else {
         const { error } = await db.auth.signInWithPassword({ email, password });
         if (error) throw error;
+        const { data: active, error: accessError } = await db.rpc("account_is_active");
+        if (accessError || !active) {
+          await db.auth.signOut({ scope: "local" });
+          throw Error("Esta cuenta no tiene acceso al sistema");
+        }
         router.replace("/sistema");
         router.refresh();
       }

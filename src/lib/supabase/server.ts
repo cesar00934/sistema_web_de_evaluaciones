@@ -35,5 +35,7 @@ export async function authenticated() {
     error,
   } = await db.auth.getUser();
   if (error || !user) throw Error("Sesión requerida");
+  const { data: active, error: accessError } = await db.rpc("account_is_active");
+  if (accessError || !active) throw Error("Esta cuenta no tiene acceso al sistema");
   return { db, user };
 }

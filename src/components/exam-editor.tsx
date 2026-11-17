@@ -4,6 +4,7 @@ import { Heading, Empty, Pager, useRows, errorText } from "./common";
 import { CatalogInput, AssetSelect, useCatalog } from "./catalog";
 import { QuestionComposer, blankQuestion } from "./question-composer";
 import { useWorkspace } from "./workspace-context";
+import { DeleteConfirmation } from "./delete-confirmation";
 import {
   defaultExamSettings,
   institutionalDefaults,
@@ -15,6 +16,7 @@ import {
   type Question,
 } from "@/lib/domain";
 import { browserClient } from "@/lib/supabase/client";
+const pageSize = 10;
 export function ExamEditor() {
   const { id: ownerId } = useWorkspace(),
     catalog = useCatalog();
@@ -30,17 +32,29 @@ export function ExamEditor() {
     [query, setQuery] = useState(""),
     [bankPage, setBankPage] = useState(0),
     [active, setActive] = useState<Exam | null>(null),
+    [examToArchive, setExamToArchive] = useState<Exam | null>(null),
     [versions, setVersions] = useState<Version[]>([]),
-    [pdfMode, setPdfMode] = useState("original"),
+    [versionPage, setVersionPage] = useState(0),
+    [versionCount, setVersionCount] = useState(0),
+    [versionToRemove, setVersionToRemove] = useState<Version | null>(null),
     [preview, setPreview] = useState("");
   const defaults = useRef<Record<string, unknown>>(defaultExamSettings());
+  const archiveDialogRef = useRef<HTMLDialogElement>(null);
+  const versionDialogRef = useRef<HTMLDialogElement>(null);
+  const documentPanelRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (active) documentPanelRef.current?.scrollIntoView({ block: "start" });
+  }, [active]);
   const { rows, count, error, loading, load } = useRows<Exam>(
     "exams",
     "owner_id,id,title,area,level,grade,section,bimester,unit,teacher_id,scale_maximum,question_ids,settings,revision",
     search,
     "title",
     page,
-    "created_at",
+    "saved_at",
+    "archived_at",
+    pageSize,
+    false,
   );
   const bank = useRows<{ id: string; prompt: string; payload: Question }>(
     "questions",
@@ -49,6 +63,8 @@ export function ExamEditor() {
     "prompt",
     bankPage,
     "prompt",
+    undefined,
+    pageSize,
   );
   useEffect(() => {
     void browserClient()
@@ -177,6 +193,7 @@ export function ExamEditor() {
     if (!editing) throw Error("Abre una evaluación");
     return {
       ...editing,
+      scale_maximum: Number(editing.scale_maximum),
       settings: {
         ...editing.settings,
         localQuestions: questions,
@@ -209,56 +226,140 @@ export function ExamEditor() {
       setMessage(
         `Evaluación guardada. ${bankIds.length} preguntas marcadas para el banco.`,
       );
-      await Promise.all([load(), bank.load(), catalog.reload()]);
+      const onFirstUnfilteredPage = page === 0 && search === "";
+      setPage(0);
+      setSearch("");
+      await Promise.all([
+        onFirstUnfilteredPage ? load() : undefined,
+        bank.load(),
+        catalog.reload(),
+      ]);
     } catch (e) {
       setMessage(errorText(e));
     } finally {
       setBusy(false);
     }
   }
-  async function showVersions(exam: Exam) {
+  async function showDocuments(exam: Exam) {
     if (busy) return;
     if (editing?.id === exam.id && dirty) {
       setMessage(
-        "Guarda los cambios de la evaluación antes de crear una versión.",
+        "Guarda los cambios de la evaluación antes de abrir la hoja OMR y el PDF.",
       );
       return;
     }
-    setActive(exam);
-    const { data, error } = await browserClient()
-      .from("versions")
-      .select("id,exam_id,label,page_count,created_at")
-      .eq("owner_id", ownerId)
-      .eq("exam_id", exam.id)
-      .order("created_at", { ascending: false })
-      .limit(100);
-    if (error) setMessage(error.message);
-    else setVersions(data as unknown as Version[]);
-  }
-  async function generate(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    if (!active) return;
     setBusy(true);
-    const f = new FormData(e.currentTarget);
+    setMessage("");
     try {
-      const response = await fetch("/api/versions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          examId: active.id,
-          label: String(f.get("label")),
-          shuffleQuestions: f.get("shuffleQuestions") === "on",
-          shuffleOptions: f.get("shuffleOptions") === "on",
-        }),
+      await requestVersion({ examId: exam.id, automatic: true });
+      await loadVersions(exam.id, 0);
+      setActive({ ...exam });
+    } catch (error) {
+      setMessage(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function loadVersions(examId: string, nextPage: number) {
+    const { data, error, count } = await browserClient()
+      .from("versions")
+      .select("id,exam_id,label,page_count,created_at", { count: "exact" })
+      .eq("owner_id", ownerId)
+      .eq("exam_id", examId)
+      .is("archived_at", null)
+      .order("created_at", { ascending: false })
+      .order("id")
+      .range(nextPage * pageSize, (nextPage + 1) * pageSize - 1);
+    if (error) throw error;
+    setVersions(data as unknown as Version[]);
+    setVersionPage(nextPage);
+    setVersionCount(count ?? 0);
+  }
+  async function changeVersionPage(nextPage: number) {
+    if (!active || busy) return;
+    setBusy(true);
+    try {
+      await loadVersions(active.id, nextPage);
+    } catch (error) {
+      setMessage(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function requestVersion(
+    input: { examId: string; automatic?: boolean },
+  ) {
+    const response = await fetch("/api/versions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    if (!response.ok) throw Error((await response.json()).error);
+  }
+  async function archiveExam() {
+    const exam = examToArchive;
+    if (!exam || exam.owner_id !== ownerId || busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const { error } = await browserClient().rpc("archive_evaluation", {
+        p_exam: exam.id,
+        p_revision: exam.revision ?? 0,
       });
-      const d = await response.json();
-      if (!response.ok) throw Error(d.error);
-      await showVersions(active);
+      if (error) throw error;
+      if (active?.id === exam.id) setActive(null);
+      if (editing?.id === exam.id) {
+        setEditing(null);
+        setDirty(false);
+      }
+      setMessage(
+        "Evaluación retirada del escáner. Sus resultados siguen disponibles.",
+      );
+      if (page > 0 && rows.length === 1) setPage(page - 1);
+      else await load();
+    } catch (error) {
+      setMessage(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function generate() {
+    if (!active || busy) return;
+    setBusy(true);
+    try {
+      await requestVersion({ examId: active.id });
+      await loadVersions(active.id, 0);
       setMessage(
         "Versión creada con preguntas, claves y formato institucional fijados.",
       );
     } catch (e) {
       setMessage(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function removeVersion() {
+    if (!versionToRemove || busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const { data, error } = await browserClient().rpc("remove_version", {
+        p_version: versionToRemove.id,
+      });
+      if (error) throw error;
+      setVersions((current) => current.filter((v) => v.id !== versionToRemove.id));
+      setVersionCount((count) => Math.max(0, count - 1));
+      await loadVersions(
+        versionToRemove.exam_id,
+        versionPage > 0 && versions.length === 1 ? versionPage - 1 : versionPage,
+      );
+      setMessage(
+        data === "archived"
+          ? "Versión retirada. Sus resultados e imágenes se conservaron."
+          : "Versión eliminada.",
+      );
+    } catch (error) {
+      setMessage(errorText(error));
     } finally {
       setBusy(false);
     }
@@ -269,7 +370,7 @@ export function ExamEditor() {
       const response = await fetch("/api/pdf/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...payload(), mode: pdfMode }),
+        body: JSON.stringify(payload()),
       });
       if (!response.ok) throw Error((await response.json()).error);
       setPreview(URL.createObjectURL(await response.blob()));
@@ -591,20 +692,6 @@ export function ExamEditor() {
                   <option value={1}>Una columna</option>
                 </select>
               </label>
-              <label>
-                Formato PDF
-                <select
-                  value={pdfMode}
-                  onChange={(e) => setPdfMode(e.target.value)}
-                >
-                  <option value="original">Original</option>
-                  <option value="qr">Original con QR</option>
-                  <option value="sheet">Original con hoja añadida</option>
-                  <option value="qr-sheet">
-                    Original con QR y hoja añadida
-                  </option>
-                </select>
-              </label>
             </div>
           </fieldset>
           <fieldset disabled={busy}>
@@ -730,7 +817,7 @@ export function ExamEditor() {
                     </button>
                   </div>
                 ))}
-              <Pager page={bankPage} count={bank.count} setPage={setBankPage} />
+              <Pager page={bankPage} count={bank.count} setPage={setBankPage} pageSize={pageSize} />
               <div className="inline-form">
                 <label>
                   Cantidad para selección automática
@@ -788,53 +875,33 @@ export function ExamEditor() {
         </section>
       )}
       {active && (
-        <section className="card">
+        <section className="card" ref={documentPanelRef}>
           <div className="section-title">
-            <h2>Versiones · {active.title}</h2>
+            <h2>Hoja OMR y PDF · {active.title}</h2>
             <button className="text-button" onClick={() => setActive(null)}>
               Cerrar
             </button>
           </div>
-          <form className="inline-form" onSubmit={generate}>
-            <label>
-              Nombre de versión
-              <input
-                name="label"
-                placeholder="ORIGINAL / A / B"
-                required
-                maxLength={80}
-              />
-            </label>
-            <label className="check">
-              <input type="checkbox" name="shuffleQuestions" />
-              Reordenar preguntas
-            </label>
-            <label className="check">
-              <input type="checkbox" name="shuffleOptions" />
-              Reordenar alternativas
-            </label>
-            <button disabled={busy}>Crear versión</button>
-          </form>
-          <label>
-            Formato PDF
-            <select
-              value={pdfMode}
-              onChange={(e) => setPdfMode(e.target.value)}
-            >
-              <option value="original">Original</option>
-              <option value="qr">Original con QR</option>
-              <option value="sheet">Original con hoja añadida</option>
-              <option value="qr-sheet">Original con QR y hoja añadida</option>
-            </select>
-          </label>
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => void generate()}
+          >
+            Crear una versión adicional
+          </button>
+          {!versions.length && <p>No hay versiones disponibles.</p>}
           {versions.map((v) => (
             <div className="version-row" key={v.id}>
               <strong>{v.label}</strong>
               <div className="actions">
+                <a className="button" href={`/api/pdf/${v.id}?mode=sheet`}>
+                  Descargar examen y OMR
+                </a>
                 <a
                   className="button secondary"
                   target="_blank"
-                  href={`/api/pdf/${v.id}?mode=${pdfMode}`}
+                  href={`/api/pdf/${v.id}`}
                 >
                   Examen PDF
                 </a>
@@ -852,9 +919,27 @@ export function ExamEditor() {
                 >
                   Claves PDF
                 </a>
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={busy}
+                  onClick={() => {
+                    setVersionToRemove(v);
+                    versionDialogRef.current?.showModal();
+                  }}
+                >
+                  Eliminar versión
+                </button>
               </div>
             </div>
           ))}
+          <Pager
+            page={versionPage}
+            count={versionCount}
+            setPage={(nextPage) => void changeVersionPage(nextPage)}
+            pageSize={pageSize}
+            disabled={busy}
+          />
         </section>
       )}
       <section className="card">
@@ -883,7 +968,9 @@ export function ExamEditor() {
                   <th>Grupo</th>
                   <th>Periodo</th>
                   <th>Preguntas</th>
-                  <th />
+                  <th scope="col" className="evaluation-actions">
+                    Acciones
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -891,23 +978,40 @@ export function ExamEditor() {
                   <tr key={r.id}>
                     <td>
                       <strong>{r.title}</strong>
-                      <small>{r.area}</small>
                     </td>
                     <td>
                       {r.grade} · {r.section}
                     </td>
                     <td>{r.bimester}</td>
                     <td>{r.question_ids.length}</td>
-                    <td>
+                    <td className="evaluation-actions">
                       <div className="actions">
-                        <button className="secondary" onClick={() => edit(r)}>
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={busy}
+                          onClick={() => edit(r)}
+                        >
                           Editar
                         </button>
                         <button
-                          className="text-button"
-                          onClick={() => showVersions(r)}
+                          type="button"
+                          className="secondary"
+                          disabled={busy}
+                          onClick={() => showDocuments(r)}
                         >
-                          Versiones y PDF
+                          Ver PDF
+                        </button>
+                        <button
+                          type="button"
+                          className="danger"
+                          disabled={busy}
+                          onClick={() => {
+                            setExamToArchive(r);
+                            archiveDialogRef.current?.showModal();
+                          }}
+                        >
+                          Eliminar
                         </button>
                       </div>
                     </td>
@@ -917,8 +1021,28 @@ export function ExamEditor() {
             </table>
           </div>
         )}
-        <Pager page={page} count={count} setPage={setPage} />
+        <Pager page={page} count={count} setPage={setPage} pageSize={pageSize} />
       </section>
+      <DeleteConfirmation
+        dialogRef={archiveDialogRef}
+        title="Eliminar evaluación de la lista"
+        description="La evaluación dejará de estar disponible para nuevos escaneos. Sus resultados e imágenes seguirán disponibles en Resultados."
+        onConfirm={() => void archiveExam()}
+        confirmLabel="Eliminar de la lista"
+      >
+        {examToArchive && (
+          <p><strong>{examToArchive.title}</strong></p>
+        )}
+      </DeleteConfirmation>
+      <DeleteConfirmation
+        dialogRef={versionDialogRef}
+        title="Eliminar versión"
+        description="La hoja dejará de aceptar escaneos. Si hay resultados o capturas, se conservarán en el historial. Si la versión está vacía, se borrará definitivamente."
+        confirmLabel="Eliminar versión"
+        onConfirm={() => void removeVersion()}
+      >
+        <p><strong>{active?.title} · {versionToRemove?.label}</strong></p>
+      </DeleteConfirmation>
     </>
   );
 }

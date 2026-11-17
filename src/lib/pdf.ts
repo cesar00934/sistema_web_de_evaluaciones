@@ -9,7 +9,7 @@ import {
   drawInstitutionalFooters,
 } from "./institutional-pdf";
 export type PdfMode =
-  "original" | "qr" | "sheet" | "qr-sheet" | "answers" | "keys";
+  "original" | "sheet" | "answers" | "keys";
 const green = rgb(0.03, 0.49, 0.44),
   black = rgb(0, 0, 0);
 function lines(text: string, font: PDFFont, size: number, width: number) {
@@ -46,7 +46,7 @@ export async function generatePdf(
   exam: Exam,
   version: Version,
   institution = "COLEGIO CRAMER",
-  mode: PdfMode = "qr-sheet",
+  mode: PdfMode = "original",
   loadImage?: (path: string) => Promise<Uint8Array>,
   logos?: { left?: string; right?: string },
 ) {
@@ -77,6 +77,24 @@ export async function generatePdf(
       size,
       color: black,
     });
+  }
+  function centerText(
+    page: PDFPage,
+    value: string,
+    top: number,
+    size: number,
+    font = regular,
+  ) {
+    const x = (G.width - font.widthOfTextAtSize(value, size)) / 2;
+    text(page, value, x, top, size, font);
+  }
+  function fitLine(value: string, font: PDFFont, size: number, width: number) {
+    const line = value.replace(/\s+/g, " ").trim();
+    if (font.widthOfTextAtSize(line, size) <= width) return line;
+    const characters = Array.from(line);
+    while (font.widthOfTextAtSize(`${characters.join("")}…`, size) > width)
+      characters.pop();
+    return `${characters.join("").trimEnd()}…`;
   }
   async function qr(
     page: PDFPage,
@@ -109,20 +127,20 @@ export async function generatePdf(
         },
       },
     };
-  let institutionalPageCount = 0;
-  if (mode !== "answers")
-    institutionalPageCount = (
-      await renderInstitutionalQuestions(
-        pdf,
-        exam,
-        version,
-        regular,
-        loadImage,
-        mode,
-      )
-    ).length;
-  if (["answers", "sheet", "qr-sheet"].includes(mode))
-    for (const layout of sheetLayout(version.questions)) {
+  if (mode !== "answers") {
+    await renderInstitutionalQuestions(
+      pdf,
+      exam,
+      version,
+      regular,
+      loadImage,
+      mode === "keys",
+    );
+    drawInstitutionalFooters(pdf, exam, regular);
+  }
+  if (mode === "answers" || mode === "sheet") {
+    const layouts = sheetLayout(version.questions);
+    for (const layout of layouts) {
       const page = pdf.addPage([G.width, G.height]);
       for (const [x, y] of [
         [32, 32],
@@ -137,17 +155,32 @@ export async function generatePdf(
           height: 13,
           color: black,
         });
-      text(page, `${institution} · HOJA DE RESPUESTAS`, 60, 54, 14, bold);
-      const examLines = lines(`Evaluación: ${exam.title}`, regular, 10, 350);
-      if (examLines.length > 2)
-        throw Error(
-          "Título demasiado largo para la hoja OMR (máximo dos líneas).",
-        );
-      examLines.forEach((l, i) => text(page, l, 65, 88 + i * 12, 10));
-      text(page, `Grado: ${exam.grade} · Sección: ${exam.section}`, 65, 116);
-      text(page, `Bimestre: ${exam.bimester}`, 65, 131);
-      text(page, `Versión: ${version.label}`, 65, 146);
-      text(page, "Alumno: _____________________________________", 65, 170);
+      centerText(
+        page,
+        fitLine(`${institution} · HOJA DE RESPUESTAS`, bold, 14, G.width - 110),
+        54,
+        14,
+        bold,
+      );
+      const fields = [
+        `Área: ${exam.area || "—"}`,
+        `Grado: ${exam.grade || "—"} · Sección: ${exam.section || "—"}`,
+        `Bimestre: ${exam.bimester || "—"}`,
+      ];
+      fields.forEach((field, index) =>
+        text(page, fitLine(field, regular, 10, 360), 65, 89 + index * 18),
+      );
+      const studentLabel = "Alumno:";
+      text(page, studentLabel, 65, 168, 10, bold);
+      page.drawLine({
+        start: {
+          x: 65 + bold.widthOfTextAtSize(studentLabel, 10) + 7,
+          y: G.height - 180,
+        },
+        end: { x: G.width - 65, y: G.height - 180 },
+        thickness: 0.6,
+        color: black,
+      });
       await qr(page, layout.pageNumber, 447, 83, 84);
       layout.items.forEach((item, row) => {
         const top = G.firstY + row * G.row;
@@ -191,8 +224,9 @@ export async function generatePdf(
             color: rgb(0.6, 0.6, 0.6),
           });
       });
+      centerText(page, `Página ${layout.pageNumber} de ${layouts.length}`, 822, 9);
     }
-  drawInstitutionalFooters(pdf, exam, regular, institutionalPageCount);
+  }
   pdf.setTitle(`${institution} - ${exam.title}`);
   pdf.setAuthor(institution);
   return pdf.save();

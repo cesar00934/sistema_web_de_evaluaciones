@@ -20,7 +20,8 @@ export default async function Layout({
     .select("role")
     .eq("id", user.id)
     .maybeSingle();
-  const role = profile?.role === "admin" ? "admin" : "teacher";
+  if (!profile) redirect("/login");
+  const role = profile.role === "admin" ? "admin" : "teacher";
   return (
     <WorkspaceProvider session={{ id: user.id, email: user.email ?? "", role }}>
       <CatalogProvider>

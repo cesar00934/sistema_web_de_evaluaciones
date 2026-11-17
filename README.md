@@ -5,7 +5,7 @@ Aplicación Next.js 16.4.6, React, TypeScript y Supabase. Toda la implementació
 ## Puesta en marcha
 
 1. Instala Node.js 24 LTS. En esta carpeta ejecuta `npm ci`.
-2. Crea un proyecto Supabase de prueba. En SQL Editor ejecuta, en orden, los seis archivos de `supabase/migrations/`. Si ya usas la web, aplica solamente la nueva migración 006 según [esta guía](docs/EDITOR_UPGRADE.md).
+2. Crea un proyecto Supabase de prueba. En SQL Editor ejecuta, en orden, los archivos de `supabase/migrations/`. En un proyecto existente, aplica las migraciones pendientes en orden hasta `012_original_version_names.sql` antes de actualizar la aplicación. Si todavía necesitas la migración 006, sigue [la guía del editor y roles](docs/EDITOR_UPGRADE.md).
 3. Copia `.env.example` a `.env.local`. Completa `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` y `NEXT_PUBLIC_SITE_URL`. La clave publishable es pública; RLS controla los datos. Nunca pongas `service_role` en variables `NEXT_PUBLIC_*`.
 4. En Supabase → Authentication → Providers → Email, **desactiva Allow new users to sign up**. Esta configuración es obligatoria: ocultar un formulario no desactiva el registro en el proveedor.
 5. En Authentication → URL Configuration configura Site URL y las URLs permitidas, incluyendo `http://localhost:3000/auth/callback` y tu dominio HTTPS de producción. Usa dominios exactos para producción.

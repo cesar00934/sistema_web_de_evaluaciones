@@ -1,6 +1,7 @@
 "use client";
 import { PrivateImage } from "./private-image";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { DeleteConfirmation } from "./delete-confirmation";
 import {
   Heading,
   Empty,
@@ -43,11 +44,13 @@ export function Records({ module }: { module: string }) {
     [editing, setEditing] = useState<Row | null>(null),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false),
+    [recordToDelete, setRecordToDelete] = useState<Row | null>(null),
     [preview, setPreview] = useState<{
       students: StudentRow[];
       errors: string[];
     } | null>(null),
     [type, setType] = useState<Question["type"]>("multipleChoice");
+  const deleteDialogRef = useRef<HTMLDialogElement>(null);
   const table =
     module === "alumnos"
       ? "students"
@@ -70,6 +73,34 @@ export function Records({ module }: { module: string }) {
         ? "prompt"
         : "name",
   );
+  const canDelete = table === "teachers" || table === "courses";
+  async function deleteRecord() {
+    if (!canDelete || !recordToDelete || busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const { db, user } = await requireUser();
+      const { data, error } = await db
+        .from(table)
+        .delete()
+        .eq("owner_id", user.id)
+        .eq("id", recordToDelete.id)
+        .select("id")
+        .maybeSingle();
+      if (error?.code === "23503")
+        throw Error("El docente está vinculado a cursos o evaluaciones. Quita esas asignaciones antes de eliminarlo.");
+      if (error) throw error;
+      if (!data) throw Error("El registro ya no está disponible.");
+      if (editing?.id === recordToDelete.id) setEditing(null);
+      setMessage(table === "teachers" ? "Docente eliminado." : "Curso eliminado.");
+      if (page > 0 && rows.length === 1) setPage(page - 1);
+      else await load();
+    } catch (error) {
+      setMessage(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  }
   async function save(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget,
@@ -684,7 +715,7 @@ export function Records({ module }: { module: string }) {
                         : "Información"}
                   </th>
                   <th>Estado</th>
-                  <th />
+                  <th>Acciones</th>
                 </tr>
               </thead>
               <tbody>
@@ -734,6 +765,19 @@ export function Records({ module }: { module: string }) {
                       >
                         Editar
                       </button>
+                      {canDelete && (
+                        <button
+                          type="button"
+                          className="danger"
+                          disabled={busy}
+                          onClick={() => {
+                            setRecordToDelete(r);
+                            deleteDialogRef.current?.showModal();
+                          }}
+                        >
+                          Eliminar
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -743,6 +787,14 @@ export function Records({ module }: { module: string }) {
         )}
         <Pager page={page} count={count} setPage={setPage} />
       </section>
+      <DeleteConfirmation
+        dialogRef={deleteDialogRef}
+        title={table === "teachers" ? "Eliminar docente del catálogo" : "Eliminar curso"}
+        description="El registro se eliminará definitivamente del catálogo."
+        onConfirm={() => void deleteRecord()}
+      >
+        <p><strong>{recordToDelete?.name}</strong></p>
+      </DeleteConfirmation>
     </>
   );
 }

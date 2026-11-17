@@ -32,7 +32,8 @@ export async function proxy(request: NextRequest) {
   const {
     data: { user },
   } = await db.auth.getUser();
-  if (!user) {
+  const active = user ? (await db.rpc("account_is_active")).data : false;
+  if (!active) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     const redirect = NextResponse.redirect(url);

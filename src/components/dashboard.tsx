@@ -51,11 +51,13 @@ export function Dashboard() {
           db
             .from("exams")
             .select("id", { count: "exact", head: true })
-            .eq("owner_id", ownerId),
+            .eq("owner_id", ownerId)
+            .is("archived_at", null),
           db
             .from("exams")
             .select("id,title,area,grade,bimester")
             .eq("owner_id", ownerId)
+            .is("archived_at", null)
             .order("created_at", { ascending: false })
             .limit(5),
         ]);

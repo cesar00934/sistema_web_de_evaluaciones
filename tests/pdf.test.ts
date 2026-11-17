@@ -2,7 +2,7 @@ import { test } from "node:test";
 import { randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument, PDFPage } from "pdf-lib";
 import sharp from "sharp";
 import { generatePdf } from "../src/lib/pdf";
 import { optimizePdfImage } from "../src/lib/pdf-image";
@@ -176,26 +176,46 @@ test("PDF optimization reduces large question images and keeps transparent WebP 
 
 test("PDF mixed exam, keys and separate sheets generate valid A4 documents", async () => {
   await mkdir("artifacts/pdf", { recursive: true });
-  for (const mode of [
-    "original",
-    "qr",
-    "sheet",
-    "qr-sheet",
-    "answers",
-    "keys",
-  ] as const) {
-    const bytes = await generatePdf(exam, version, "COLEGIO CRAMER", mode),
-      pdf = await PDFDocument.load(bytes);
+  for (const mode of ["original", "sheet", "answers", "keys"] as const) {
+    const pageText = new Map<PDFPage, string[]>();
+    const drawText = PDFPage.prototype.drawText;
+    PDFPage.prototype.drawText = function (value, options) {
+      const entries = pageText.get(this) ?? [];
+      entries.push(value);
+      pageText.set(this, entries);
+      return drawText.call(this, value, options);
+    };
+    let bytes: Uint8Array;
+    try {
+      bytes = await generatePdf(exam, version, "COLEGIO CRAMER", mode);
+    } finally {
+      PDFPage.prototype.drawText = drawText;
+    }
+    const pdf = await PDFDocument.load(bytes);
     assert.equal(pdf.getPages()[0].getWidth(), 595.28);
     const expected =
       mode === "answers"
-        ? 2
-        : mode === "keys"
-          ? 1
-          : mode.includes("sheet")
-            ? 3
-            : 1;
-    assert.equal(pdf.getPageCount(), expected);
+        ? [true, true]
+        : mode === "sheet"
+          ? [false, true, true]
+          : [false];
+    assert.equal(pdf.getPageCount(), expected.length);
+    const pages = [...pageText.values()];
+    assert.deepEqual(
+      pages.map((entries) => entries.includes("COLEGIO CRAMER · HOJA DE RESPUESTAS")),
+      expected,
+    );
+    const answerPages = pages.filter((_, i) => expected[i]);
+    for (const [i, entries] of answerPages.entries()) {
+      assert.ok(entries.includes(`Área: ${exam.area}`));
+      assert.ok(entries.includes("Alumno:"));
+      assert.deepEqual(
+        entries.filter((line) => line.startsWith("Página ")),
+        [`Página ${i + 1} de ${answerPages.length}`],
+      );
+      assert.ok(!entries.some((line) => /^(Correo|Teléfono|Facebook|Evaluación|Versión):/.test(line)));
+    }
+    if (mode === "sheet") assert.ok(pages[0].includes("Página 1 de 1"));
     await writeFile(`artifacts/pdf/${mode}.pdf`, bytes);
   }
   await writeFile(
@@ -354,7 +374,6 @@ test("Mixed subtitle blocks preserve the original Flutter column order", async (
   assert.equal((await PDFDocument.load(bytes)).getPageCount(), 1);
 });
 import { planQuestionPage } from "../src/lib/institutional-pdf";
-import { PDFPage } from "pdf-lib";
 
 test("Page prefixes preserve consecutive question numbers before splitting columns", () => {
   assert.equal(planQuestionPage([100, 180, 170], 2, 210).count, 2);
@@ -362,6 +381,51 @@ test("Page prefixes preserve consecutive question numbers before splitting colum
   assert.equal(planQuestionPage([100, 180, 170], 1, 210).count, 1);
   assert.equal(planQuestionPage([900, 20], 2, 600).count, 0);
   assert.equal(planQuestionPage([20, 900, 20], 2, 600).count, 1);
+  assert.deepEqual(planQuestionPage([140, 180, 140, 210], 2, 390), {
+    count: 4,
+    leftCount: 2,
+  });
+});
+
+test("Short subtitle blocks flow across both columns before adding a page", async () => {
+  const qs = Array.from({ length: 8 }, (_, index) => ({
+    ...questions[0],
+    id: `layout-${index + 1}`,
+    prompt: `ORDEN ${index + 1}`,
+    imagePath: "diagram",
+    options: ["Uno", "Dos", "Tres", "Cuatro", "Cinco"],
+    subtitle: ({ 0: "Matemática", 5: "Operaciones", 6: "Unidad", 7: "Relaciona" } as Record<number, string>)[index] ?? "",
+  }));
+  const positions = new Map<PDFPage, { number: number; x: number }[]>();
+  const drawText = PDFPage.prototype.drawText;
+  PDFPage.prototype.drawText = function (value, options) {
+    const match = /^(\d+)\. ORDEN /.exec(value);
+    if (match) {
+      const labels = positions.get(this) ?? [];
+      labels.push({ number: Number(match[1]), x: options?.x ?? 0 });
+      positions.set(this, labels);
+    }
+    return drawText.call(this, value, options);
+  };
+  try {
+    const pdf = await generatePdf(
+      exam,
+      { ...version, questions: qs },
+      "COLEGIO CRAMER",
+      "original",
+      () => readFile("public/icon-192.png"),
+    );
+    const labels = [...positions.values()];
+    assert.deepEqual(labels.map((page) => page.map(({ number }) => number)), [
+      [1, 2, 3, 4],
+      [5, 6, 7, 8],
+    ]);
+    assert.equal((await PDFDocument.load(pdf)).getPageCount(), 2);
+    assert.equal(labels[1][2].x, labels[1][0].x);
+    assert.ok(labels[1][3].x > labels[1][0].x);
+  } finally {
+    PDFPage.prototype.drawText = drawText;
+  }
 });
 
 test("Actual PDF pages read in question order across columns, headings and oversized questions", async () => {
@@ -383,7 +447,7 @@ test("Actual PDF pages read in question order across columns, headings and overs
   );
   const draw = PDFPage.prototype.drawText;
   for (const columns of [1, 2]) {
-    for (const mode of ["original", "keys", "qr"] as const) {
+    for (const mode of ["original", "keys"] as const) {
       let continuationPageIndex = -1;
       const drawnPages: PDFPage[] = [];
       const labels: { page: PDFPage; number: number; x: number; y: number }[] =

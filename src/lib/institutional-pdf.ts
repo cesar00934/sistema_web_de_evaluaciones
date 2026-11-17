@@ -7,7 +7,6 @@ import {
 } from "pdf-lib";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import QRCode from "qrcode";
 import {
   geometry as G,
   type Exam,
@@ -122,7 +121,7 @@ export async function renderInstitutionalQuestions(
   version: Version,
   regular: PDFFont,
   loadImage: ((p: string) => Promise<Uint8Array>) | undefined,
-  mode: string,
+  answers: boolean,
 ) {
   const decoration: Record<string, unknown> = {
     ...institutionalDefaults,
@@ -369,17 +368,6 @@ export async function renderInstitutionalQuestions(
       y += 150;
     }
     y += 10;
-    if (mode === "qr" || mode === "qr-sheet") {
-      const qr = await pdf.embedPng(
-        await QRCode.toBuffer(`CE1|${exam.id}|${version.id}|${n}`, {
-          margin: 2,
-          errorCorrectionLevel: "M",
-          width: 250,
-        }),
-      );
-      drawContained(page, qr, G.width - margin - 60, y, 60, 60);
-      y += 65;
-    }
     bodyTop = y;
     cursor = y + 8;
     bodyBottom = cursor;
@@ -388,7 +376,6 @@ export async function renderInstitutionalQuestions(
     if (bodyBottom > bodyTop + 8)
       frame(page, margin, bodyTop, outerWidth, bodyBottom - bodyTop + 8, style);
   }
-  const answers = mode === "keys";
   async function questionOps(
     q: Question,
     index: number,
@@ -602,20 +589,6 @@ export async function renderInstitutionalQuestions(
     }
     return { ops, height: y + 8 };
   }
-  const groups: {
-    subtitle: string;
-    questions: { q: Question; index: number }[];
-  }[] = [];
-  let subtitle = "";
-  for (const [i, q] of version.questions.entries()) {
-    const next = q.subtitle.trim();
-    if (next && next !== subtitle) {
-      subtitle = next;
-      groups.push({ subtitle, questions: [] });
-    }
-    if (!groups.length) groups.push({ subtitle: "", questions: [] });
-    groups[groups.length - 1].questions.push({ q, index: i });
-  }
   await newPage();
   async function writeRow(ops: Op[], height: number) {
     let offset = 0;
@@ -643,7 +616,7 @@ export async function renderInstitutionalQuestions(
           )
             take = Math.min(take, op.top - offset);
       }
-      if (take < 12) {
+      if (take < 12 && take < height - offset) {
         await newPage();
         continue;
       }
@@ -684,76 +657,89 @@ export async function renderInstitutionalQuestions(
   }
   const contentBottom =
     G.height - 5 - 8 - 12 - regular.heightAtSize(8) - 10 - 8;
-  for (const group of groups) {
-    const ls = group.subtitle
-      ? wrapText(group.subtitle, bold, 11, innerWidth - 16)
-      : [];
-    const titleHeight = ls.length ? 27 + ls.length * bold.heightAtSize(11) : 0;
-    // Measure once, then paginate consecutive prefixes before splitting columns.
-    // Splitting the entire block first can put question 4 on a page before 3.
-    const measured: { ops: Op[]; height: number }[] = [];
-    for (let i = 0; i < group.questions.length; i += 4) {
-      const batch = group.questions.slice(i, i + 4);
-      measured.push(
-        ...(await Promise.all(
-          batch.map(({ q, index }) => questionOps(q, index, 0)),
-        )),
-      );
+  function subtitleRow(subtitle: string, width: number) {
+    const lines = subtitle ? wrapText(subtitle, bold, 11, width) : [];
+    const lineHeight = bold.heightAtSize(11);
+    return {
+      ops: lines.map((line, i): Op => ({
+        kind: "text",
+        x: 8,
+        top: 16 + i * lineHeight,
+        height: lineHeight,
+        text: line,
+        font: bold,
+        size: 11,
+      })),
+      height: lines.length ? 27 + lines.length * lineHeight : 0,
+    };
+  }
+
+  // A section heading stays with its first question, including in the right column.
+  const measured: { ops: Op[]; height: number }[] = [];
+  let subtitle = "";
+  for (let i = 0; i < version.questions.length; i += 4) {
+    const batch = version.questions.slice(i, i + 4);
+    const questions = await Promise.all(
+      batch.map((question, index) => questionOps(question, i + index, 0)),
+    );
+    for (const [index, question] of questions.entries()) {
+      const nextSubtitle = batch[index].subtitle.trim();
+      if (!nextSubtitle || nextSubtitle === subtitle) {
+        measured.push(question);
+        continue;
+      }
+      subtitle = nextSubtitle;
+      if (i + index === 0) {
+        const heading = subtitleRow(subtitle, innerWidth - 16);
+        await writeRow(heading.ops, heading.height);
+        measured.push(question);
+        continue;
+      }
+      const heading = subtitleRow(subtitle, cellWidth - 16);
+      measured.push({
+        ops: [...heading.ops, ...question.ops.map((op) => ({
+          ...op,
+          top: op.top + heading.height,
+        }))],
+        height: heading.height + question.height,
+      });
     }
-    let start = 0;
-    let titlePending = titleHeight > 0;
-    while (start < measured.length) {
-      const heading = titlePending ? titleHeight : 0;
-      const remaining = measured.slice(start);
-      const plan = planQuestionPage(
-        remaining.map((item) => item.height),
-        columns,
-        contentBottom - cursor - heading,
-      );
-      if (!plan.count && cursor > bodyTop + 8) {
+  }
+
+  let start = 0;
+  while (start < measured.length) {
+    const remaining = measured.slice(start);
+    const plan = planQuestionPage(
+      remaining.map(({ height }) => height),
+      columns,
+      contentBottom - cursor,
+    );
+    if (!plan.count) {
+      if (cursor > bodyTop + 8) {
         await newPage();
         continue;
       }
-      if (titlePending) {
-        await writeRow(
-          ls.map((l, i) => ({
-            kind: "text",
-            x: 8,
-            top: 16 + i * bold.heightAtSize(11),
-            height: bold.heightAtSize(11),
-            text: l,
-            font: bold,
-            size: 11,
-          })),
-          titleHeight,
-        );
-        titlePending = false;
-      }
-      if (!plan.count) {
-        // A question taller than a whole page continues alone. Never place a
-        // later question beside its first fragment, ahead of its continuation.
-        await writeRow(remaining[0].ops, remaining[0].height + 10);
-        start++;
-        continue;
-      }
-      const half = columns === 2 ? Math.ceil(plan.count / 2) : plan.count;
-      for (let i = 0; i < half; i++) {
-        const left = remaining[i];
-        const right =
-          columns === 2 && i + half < plan.count
-            ? remaining[i + half]
-            : undefined;
-        const rightOps = right
-          ? right.ops.map((op) => ({ ...op, x: op.x + cellWidth + 10 }))
-          : [];
-        await writeRow(
-          [...left.ops, ...rightOps],
-          Math.max(left.height, right?.height ?? 0) + 10,
-        );
-      }
-      start += plan.count;
-      if (start < measured.length) await newPage();
+      // A question taller than the usable page continues before later questions.
+      await writeRow(remaining[0].ops, remaining[0].height + 10);
+      start++;
+      continue;
     }
+
+    const columnTop = cursor;
+    for (const question of remaining.slice(0, plan.leftCount))
+      await writeRow(question.ops, question.height + 10);
+    const leftBottom = cursor;
+    if (plan.leftCount < plan.count) {
+      cursor = columnTop;
+      for (const question of remaining.slice(plan.leftCount, plan.count)) {
+        const ops = question.ops.map((op) => ({ ...op, x: op.x + cellWidth + 10 }));
+        await writeRow(ops, question.height + 10);
+      }
+    }
+    cursor = Math.max(leftBottom, cursor);
+    bodyBottom = cursor;
+    start += plan.count;
+    if (start < measured.length) await newPage();
   }
   finishFrame();
   return questionPages;
@@ -767,7 +753,6 @@ export function drawInstitutionalFooters(
   pdf: PDFDocument,
   exam: Exam,
   font: PDFFont,
-  institutionalPageCount = pdf.getPageCount(),
 ) {
   const d = {
     ...institutionalDefaults,
@@ -776,11 +761,7 @@ export function drawInstitutionalFooters(
   if (d.showFooter === false) return;
   const pages = pdf.getPages();
   for (const [i, p] of pages.entries()) {
-    // OMR bottom markers extend to y=810; their footer must remain below them.
-    const footerTop =
-      i < institutionalPageCount
-        ? G.height - 5 - 8 - 12 - font.heightAtSize(8)
-        : 818;
+    const footerTop = G.height - 5 - 8 - 12 - font.heightAtSize(8);
     p.drawLine({
       start: { x: 25, y: G.height - footerTop },
       end: { x: G.width - 25, y: G.height - footerTop },
@@ -825,21 +806,28 @@ export function drawInstitutionalFooters(
   }
 }
 
-/** Largest consecutive prefix that fits in Flutter-style paired column rows. */
+/** Largest consecutive prefix that fits, read down the left column and then the right. */
 export function planQuestionPage(
   heights: readonly number[],
   columns: number,
   available: number,
 ) {
-  let count = 0;
-  for (let size = 1; size <= heights.length; size++) {
-    const half = columns === 2 ? Math.ceil(size / 2) : size;
-    let height = 0;
-    for (let i = 0; i < half; i++) {
-      const right = columns === 2 && i + half < size ? heights[i + half] : 0;
-      height += Math.max(heights[i], right) + 10;
+  const totals = [0];
+  for (const height of heights)
+    totals.push(totals[totals.length - 1] + height + 10);
+
+  for (let count = heights.length; count > 0; count--) {
+    if (columns !== 2) {
+      if (totals[count] <= available) return { count, leftCount: count };
+      continue;
     }
-    if (height <= available) count = size;
+    if (totals[count] <= available)
+      return { count, leftCount: Math.ceil(count / 2) };
+    if (totals[count] > 2 * available) continue;
+    for (let split = count - 1; split > 0; split--) {
+      if (totals[split] <= available && totals[count] - totals[split] <= available)
+        return { count, leftCount: split };
+    }
   }
-  return { count };
+  return { count: 0, leftCount: 0 };
 }

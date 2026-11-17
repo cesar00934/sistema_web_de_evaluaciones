@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticated } from "@/lib/supabase/server";
 import { evaluationSchema, validateOwnedAssets } from "@/lib/evaluation";
-import { generatePdf, type PdfMode } from "@/lib/pdf";
+import { generatePdf } from "@/lib/pdf";
 import { pdfAssetLoader } from "@/lib/pdf-assets";
 import { pdfResponse } from "@/lib/pdf-response";
 import { sheetLayout, questionScore } from "@/lib/domain";
@@ -20,11 +20,6 @@ export async function POST(request: NextRequest) {
     validateOwnedAssets(input.settings, user.id);
     if (!input.settings.localQuestions.length)
       throw Error("Agrega al menos una pregunta");
-    const mode = (body.mode ?? "original") as PdfMode;
-    if (
-      !["original", "qr", "sheet", "qr-sheet", "keys", "answers"].includes(mode)
-    )
-      throw Error("Formato inválido");
     const questions = input.settings.localQuestions.map((q) => ({
         ...q,
         score: questionScore(
@@ -46,7 +41,7 @@ export async function POST(request: NextRequest) {
           page_count: pages.length,
         },
         String(input.settings.institution ?? "COLEGIO CRAMER"),
-        mode,
+        "original",
         pdfAssetLoader(db),
       );
     return pdfResponse(bytes);

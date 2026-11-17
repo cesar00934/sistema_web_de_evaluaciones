@@ -16,9 +16,7 @@ export async function GET(
       owner = request.nextUrl.searchParams.get("owner") || user.id,
       mode = (request.nextUrl.searchParams.get("mode") ??
         "original") as PdfMode;
-    if (
-      !["original", "qr", "sheet", "qr-sheet", "answers", "keys"].includes(mode)
-    )
+    if (!["original", "sheet", "answers", "keys"].includes(mode))
       throw Error("Formato inválido");
     const { data: v, error } = await db
       .from("versions")
@@ -70,7 +68,10 @@ export async function GET(
       mode,
       pdfAssetLoader(db),
     );
-    return pdfResponse(bytes, "evaluacion-cramer.pdf");
+    return pdfResponse(
+      bytes,
+      mode === "sheet" ? "evaluacion-cramer-con-omr.pdf" : "evaluacion-cramer.pdf",
+    );
   } catch (e) {
     return NextResponse.json(
       {

@@ -297,6 +297,35 @@ footer {
   margin-bottom: 23px;
   min-width: 0;
 }
+.result-delete-dialog {
+  --dialog-top: clamp(12px, 8dvh, 72px);
+  position: fixed;
+  inset: var(--dialog-top) 0 auto;
+  width: min(460px, calc(100% - 32px));
+  max-height: calc(100dvh - var(--dialog-top) - 12px);
+  margin: 0 auto;
+  padding: clamp(16px, 4vw, 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: inherit;
+  box-shadow: 0 16px 48px rgb(0 0 0 / 22%);
+}
+.result-delete-dialog::backdrop {
+  background: rgb(0 0 0 / 48%);
+}
+.result-delete-dialog h2 {
+  margin: 0;
+}
+.result-delete-dialog .actions {
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+.result-delete-dialog .danger:hover:not(:disabled) {
+  background: #862727;
+}
+.result-delete-dialog .danger:disabled {
+  background: #a83535;
+}
 .section-title {
   display: flex;
   align-items: center;
@@ -549,6 +578,15 @@ td small {
 }
 td strong {
   font-weight: 700;
+}
+.evaluation-actions {
+  width: 1%;
+  text-align: left;
+  white-space: nowrap;
+}
+.evaluation-actions .actions {
+  justify-content: flex-end;
+  flex-wrap: nowrap;
 }
 .badge {
   display: inline-block;

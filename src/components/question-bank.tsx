@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Heading,
   Empty,
@@ -10,18 +10,29 @@ import {
 } from "./common";
 import { QuestionComposer, blankQuestion } from "./question-composer";
 import { useCatalog } from "./catalog";
+import { DeleteConfirmation } from "./delete-confirmation";
 import { type Question } from "@/lib/domain";
+const pageSize = 10;
+const questionTypeLabels: Record<Question["type"], string> = {
+  multipleChoice: "Opción múltiple",
+  openResponse: "Respuesta abierta",
+  trueFalse: "Verdadero o falso",
+  matching: "Relacionar columnas",
+};
 export function QuestionBank() {
+  const deleteDialogRef = useRef<HTMLDialogElement>(null);
   const [search, setSearch] = useState(""),
     [page, setPage] = useState(0),
     [editing, setEditing] = useState<Question | null>(null),
+    [questionToDelete, setQuestionToDelete] = useState<Question | null>(null),
+    [deleting, setDeleting] = useState(false),
     [message, setMessage] = useState("");
   const { reload, save } = useCatalog();
   const { rows, count, error, loading, load } = useRows<{
     id: string;
     prompt: string;
     payload: Question;
-  }>("questions", "id,prompt,payload", search, "prompt", page, "prompt");
+  }>("questions", "id,prompt,payload", search, "prompt", page, "prompt", undefined, pageSize);
   async function persist(q: Question) {
     const { db, user } = await requireUser();
     const { error } = await db.from("questions").upsert({
@@ -40,6 +51,25 @@ export function QuestionBank() {
     await reload();
     await load();
     setMessage("Pregunta guardada en el banco.");
+  }
+  async function deleteQuestion() {
+    if (!questionToDelete || deleting) return;
+    setDeleting(true);
+    setMessage("");
+    try {
+      const { db } = await requireUser();
+      const { error } = await db.rpc("delete_bank_question", {
+        p_question: questionToDelete.id,
+      });
+      if (error) throw error;
+      setMessage("Pregunta eliminada del banco.");
+      if (page > 0 && rows.length === 1) setPage(page - 1);
+      else await load();
+    } catch (error) {
+      setMessage(errorText(error));
+    } finally {
+      setDeleting(false);
+    }
   }
   return (
     <>
@@ -99,7 +129,7 @@ export function QuestionBank() {
                   <tr key={r.id}>
                     <td>
                       <strong>{r.prompt}</strong>
-                      <small>{r.payload.type}</small>
+                      <small>{questionTypeLabels[r.payload.type]}</small>
                     </td>
                     <td>
                       {r.payload.area} · {r.payload.topic}
@@ -109,12 +139,14 @@ export function QuestionBank() {
                     <td>
                       <button
                         className="secondary"
+                        disabled={deleting}
                         onClick={() => setEditing(r.payload)}
                       >
                         Editar
                       </button>
                       <button
                         className="text-button"
+                        disabled={deleting}
                         onClick={async () => {
                           try {
                             await persist({
@@ -128,6 +160,17 @@ export function QuestionBank() {
                       >
                         {r.payload.archived ? "Restaurar" : "Archivar"}
                       </button>
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={deleting}
+                        onClick={() => {
+                          setQuestionToDelete(r.payload);
+                          deleteDialogRef.current?.showModal();
+                        }}
+                      >
+                        Eliminar
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -135,8 +178,16 @@ export function QuestionBank() {
             </table>
           </div>
         )}
-        <Pager page={page} count={count} setPage={setPage} />
+        <Pager page={page} count={count} setPage={setPage} pageSize={pageSize} />
       </section>
+      <DeleteConfirmation
+        dialogRef={deleteDialogRef}
+        title="Eliminar pregunta del banco"
+        description="La pregunta se quitará del banco. Las copias guardadas en evaluaciones y versiones se conservarán."
+        onConfirm={() => void deleteQuestion()}
+      >
+        <p><strong>{questionToDelete?.prompt}</strong></p>
+      </DeleteConfirmation>
     </>
   );
 }

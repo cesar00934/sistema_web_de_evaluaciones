@@ -154,7 +154,10 @@ async function main() {
           })
           .jpeg({ quality: 86 })
           .toBuffer(),
-        target = `${owner_id}/legacy-${encodeURIComponent(id)}.jpg`;
+        target =
+          bucket === "scans"
+            ? `${owner_id}/${id}.jpg`
+            : `${owner_id}/legacy-${encodeURIComponent(id)}.jpg`;
       const { error } = await db.storage
         .from(bucket)
         .upload(target, encoded, { contentType: "image/jpeg", upsert: false });
@@ -265,13 +268,24 @@ async function main() {
     });
     if (error) throw Error(`Escaneo ${s.id}: ${error.message}`);
     if (data.disposition === "inserted" || data.disposition === "duplicate") {
-      const image = await asset(s.imagePath, "scans", s.id);
+      const scanId = String(data.scanId);
+      if (data.disposition === "duplicate") {
+        const { data: existing, error } = await db
+          .from("attachments")
+          .select("id")
+          .eq("owner_id", owner_id)
+          .eq("scan_id", scanId)
+          .maybeSingle();
+        if (error) throw error;
+        if (existing) continue;
+      }
+      const image = await asset(s.imagePath, "scans", scanId);
       if (image) {
         const { error } = await db.from("attachments").upsert(
           {
             owner_id,
-            id: s.id,
-            scan_id: s.id,
+            id: scanId,
+            scan_id: scanId,
             path: image.path,
             bytes: image.bytes,
             mime: "image/jpeg",

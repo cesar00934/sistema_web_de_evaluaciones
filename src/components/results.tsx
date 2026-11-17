@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Heading, Empty, Pager, errorText, download } from "./common";
 import { PrivateImage } from "./private-image";
 import { browserClient } from "@/lib/supabase/client";
@@ -19,6 +19,7 @@ import {
 } from "@/lib/review-reading";
 import { recognize } from "@/lib/worker-client";
 import { useWorkspace } from "./workspace-context";
+import { DeleteConfirmation } from "./delete-confirmation";
 interface ReviewScan {
   id: string;
   page_number: number;
@@ -82,7 +83,9 @@ export function Results({ mode }: { mode: string }) {
     [summary, setSummary] = useState<Summary | null>(null),
     [review, setReview] = useState<Review | null>(null),
     [openSheets, setOpenSheets] = useState<Record<string, boolean>>({}),
-    [selected, setSelected] = useState<string[]>([]);
+    [selected, setSelected] = useState<string[]>([]),
+    [resultToDelete, setResultToDelete] = useState<ResultRow | null>(null);
+  const deleteDialogRef = useRef<HTMLDialogElement>(null);
   const load = useCallback(async () => {
     try {
       const db = browserClient();
@@ -220,6 +223,54 @@ export function Results({ mode }: { mode: string }) {
       );
     } catch (e) {
       setMessage(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function removeResult() {
+    const result = resultToDelete;
+    if (busy || !result || result.owner_id !== ownerId) return;
+
+    setBusy(true);
+    setMessage("");
+    try {
+      const db = browserClient();
+      const args = {
+        p_result: result.id,
+        p_updated_at: result.updated_at,
+      };
+      const { data: paths, error } = await db.rpc("delete_result", args);
+      if (error) throw error;
+
+      if (paths.length > 0) {
+        for (let offset = 0; offset < paths.length; offset += 100) {
+          const { error: storageError } = await db.storage
+            .from("scans")
+            .remove(paths.slice(offset, offset + 100));
+          if (storageError) throw storageError;
+        }
+        const { data: remaining, error: deleteError } = await db.rpc(
+          "delete_result",
+          args,
+        );
+        if (deleteError) throw deleteError;
+        if (remaining.length > 0)
+          throw Error("Aún quedan imágenes por eliminar. Vuelve a intentarlo.");
+      }
+
+      if (
+        review?.result.id === result.id &&
+        review.result.owner_id === ownerId
+      ) {
+        setReview(null);
+        setOpenSheets({});
+        setSelected([]);
+      }
+      setMessage("Resultado e imágenes eliminados.");
+      if (page > 0 && rows.length === 1) setPage(page - 1);
+      else await load();
+    } catch (e) {
+      setMessage(`No se completó la eliminación. ${errorText(e)}`);
     } finally {
       setBusy(false);
     }
@@ -755,7 +806,7 @@ export function Results({ mode }: { mode: string }) {
                   <th>Puntaje</th>
                   <th>Nota</th>
                   <th>Estado</th>
-                  <th />
+                  <th>Acciones</th>
                 </tr>
               </thead>
               <tbody>
@@ -813,6 +864,19 @@ export function Results({ mode }: { mode: string }) {
                       >
                         Revisar
                       </button>
+                      {r.owner_id === ownerId && (
+                        <button
+                          type="button"
+                          className="danger"
+                          disabled={busy}
+                          onClick={() => {
+                            setResultToDelete(r);
+                            deleteDialogRef.current?.showModal();
+                          }}
+                        >
+                          Eliminar
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -826,6 +890,24 @@ export function Results({ mode }: { mode: string }) {
           confirmados.
         </p>
       </section>
+      <DeleteConfirmation
+        dialogRef={deleteDialogRef}
+        title="Eliminar resultado"
+        description="Se borrarán definitivamente la nota, las respuestas, las revisiones y las imágenes de este resultado."
+        onConfirm={() => void removeResult()}
+      >
+        {resultToDelete && (
+          <p>
+            <strong>
+              {resultToDelete.students.last_names},{" "}
+              {resultToDelete.students.first_names}
+            </strong>
+            <br />
+            Evaluación «{resultToDelete.versions.exams.title}» · Versión{" "}
+            {resultToDelete.versions.label}
+          </p>
+        )}
+      </DeleteConfirmation>
     </>
   );
 }

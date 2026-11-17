@@ -29,6 +29,11 @@ async function main() {
     "004_legacy.sql",
     "005_selection.sql",
     "006_editor_and_roles.sql",
+    "007_delete_result.sql",
+    "008_archive_evaluation.sql",
+    "009_remove_users_and_catalog.sql",
+    "010_remove_versions.sql",
+    "011_evaluation_save_order.sql",
   ])
     await db.exec(await readFile(`supabase/migrations/${file}`, "utf8"));
   await db.query(
@@ -262,6 +267,15 @@ async function main() {
                 .toLowerCase()
                 .includes(v.slice(6).replaceAll("%", "").toLowerCase()),
             );
+        }
+        if (url.searchParams.get("order")?.startsWith("saved_at.desc")) {
+          const time = (value: unknown) =>
+            value instanceof Date ? value.getTime() : Date.parse(String(value));
+          rows.sort(
+            (a, b) =>
+              time(b.saved_at) - time(a.saved_at) ||
+              String(a.id).localeCompare(String(b.id)),
+          );
         }
         const count = rows.length,
           offset = Number(url.searchParams.get("offset") ?? 0),
@@ -700,6 +714,13 @@ async function main() {
       .waitFor();
     assert.equal(workerStarts, 0);
     assert.equal(commits, 0);
+    await page
+      .getByRole("combobox", { name: "Alumno para este lote", exact: true })
+      .selectOption("scanner-student");
+    await page
+      .getByRole("alert")
+      .filter({ hasText: "No se encontró un QR válido" })
+      .waitFor();
     assert.equal(await scanButton.isDisabled(), true);
     await page
       .getByRole("button", {
@@ -711,17 +732,14 @@ async function main() {
     await upload.setInputFiles({
       name: "hoja-preparada.png",
       mimeType: "image/png",
-      buffer: await readFile("public/icon-192.png"),
+      buffer: await QRCode.toBuffer(`CE1|${examRow.id}|scanner-version|1`, {
+        width: 400,
+        margin: 4,
+      }),
     });
     await page
       .getByAltText("Vista previa: hoja-preparada.png", { exact: true })
       .waitFor();
-    await page
-      .getByRole("combobox", { name: "Versión del examen", exact: true })
-      .selectOption("scanner-version");
-    await page
-      .getByRole("combobox", { name: "Alumno para este lote", exact: true })
-      .selectOption("scanner-student");
     await page.getByLabel("Guardar copia comprimida para revisión").uncheck();
     await scanButton.waitFor({ state: "visible" });
     await page.waitForFunction(
@@ -833,8 +851,7 @@ async function main() {
     await page
       .getByRole("button", { name: "Quitar qr-no-autorizado.png", exact: true })
       .click();
-    // A readable QR with an invalid page blocks the batch, rather than silently
-    // using an unrelated manual version or guessing from labels.
+    // A readable QR with an invalid page blocks the batch.
     await upload.setInputFiles({
       name: "pagina-invalida.png",
       mimeType: "image/png",
@@ -1107,6 +1124,31 @@ async function main() {
       ).rows[0].transcript,
       transcript,
     );
+    await db.query(
+      `insert into exams(id,title)
+       select 'saved-page-' || n, 'Evaluación de prueba ' || n
+       from generate_series(1, 11) n`,
+    );
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto(base);
+    const savedExams = page.locator("section").filter({
+      has: page.getByRole("heading", { name: "Evaluaciones guardadas", exact: true }),
+    });
+    await savedExams.getByRole("button", { name: "Siguiente", exact: true }).click();
+    await savedExams.getByText("Página 2", { exact: false }).waitFor();
+    const firstSavedRow = savedExams.locator("tbody tr").first();
+    await firstSavedRow.getByRole("button", { name: "Editar", exact: true }).click();
+    await page.getByLabel("Título de la evaluación").fill("Última evaluación guardada");
+    await savedExams.getByPlaceholder("Buscar evaluación…").fill("Sin coincidencias");
+    const [saveResponse] = await Promise.all([
+      page.waitForResponse((response) => response.url() === `${base}/api/evaluations`),
+      page.getByRole("button", { name: "Guardar evaluación", exact: true }).click(),
+    ]);
+    assert.equal(saveResponse.ok(), true, await saveResponse.text());
+    await page.getByRole("status").filter({ hasText: "Evaluación guardada." }).waitFor();
+    await firstSavedRow.getByText("Última evaluación guardada", { exact: true }).waitFor();
+    await savedExams.getByText("Página 1", { exact: false }).waitFor();
+    assert.equal(await savedExams.getByPlaceholder("Buscar evaluación…").inputValue(), "");
     assert.deepEqual(errors, []);
     const checks = [
       "QR real: versión/página automáticas, imagen girada, lote con dos versiones y página inválida bloqueada; ningún guardado antes del botón",
@@ -1118,6 +1160,7 @@ async function main() {
       "Catálogos y evaluación sobreviven recarga",
       "Encabezados y vista previa PDF real",
       "Editor escritorio/móvil sin errores JS ni desbordamiento",
+      "La última evaluación guardada encabeza la primera página aunque se edite desde otra página con una búsqueda activa",
       "Escáner: miniatura antes de asignar alumno, quitar archivo y ningún reconocimiento/guardado hasta pulsar el botón",
       "Escanear y guardar: Worker real y commit_scan SQL real, resultado del alumno y cola vacía tras guardar",
       "Corrección: evidencia, recorte de hoja sintética, claves VF/relación, transcripción, puntaje parcial y recálculo SQL tras recargar",

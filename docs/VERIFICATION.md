@@ -34,10 +34,10 @@ Resultados en `artifacts/load-local.json`. No incluyen red, Supabase/Vercel, cá
 
 ## Reproducir PDF y Worker
 
-`npm test` deja las muestras de prueba en `artifacts/pdf`. Renderiza las tres páginas de `qr-sheet.pdf`:
+`npm test` deja las muestras de prueba en `artifacts/pdf`. Renderiza las tres páginas de `sheet.pdf`:
 
 ```powershell
-pdftoppm -r 90 -png artifacts/pdf/qr-sheet.pdf artifacts/pdf/preview
+pdftoppm -r 90 -png artifacts/pdf/sheet.pdf artifacts/pdf/preview
 ```
 
 Con `npm run start` en otra terminal, ejecuta `npm run test:worker`. El script sirve solamente su Worker y la imagen de prueba a Chrome mediante rutas interceptadas de Playwright. El código productivo no incluye endpoints de demostración ni autenticación simulada. `CHROME_PATH` permite elegir otro ejecutable Chromium. `npm run test:ui` usa el mismo navegador.

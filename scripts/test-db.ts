@@ -18,6 +18,12 @@ async function main() {
     "004_legacy.sql",
     "005_selection.sql",
     "006_editor_and_roles.sql",
+    "007_delete_result.sql",
+    "008_archive_evaluation.sql",
+    "009_remove_users_and_catalog.sql",
+    "010_remove_versions.sql",
+    "011_evaluation_save_order.sql",
+    "012_original_version_names.sql",
   ])
     await db.exec(await readFile(`supabase/migrations/${name}`, "utf8"));
   const u = "11111111-1111-4111-8111-111111111111",
@@ -436,6 +442,173 @@ async function main() {
   ok(
     "Roles administrativos no proceden de metadata y se protege al último administrador",
   );
+  const { id: resultId, updated_at: resultUpdatedAt } = (
+    await db.query<{ id: string; updated_at: string }>(
+      "select id, updated_at::text from results where owner_id = $1",
+      [u],
+    )
+  ).rows[0];
+  const deleteResult = () =>
+    db.query<{ paths: string[] }>(
+      "select delete_result($1, $2) as paths",
+      [resultId, resultUpdatedAt],
+    );
+  await assert.rejects(deleteResult, /Resultado no disponible/);
+  await asUser(u);
+  await assert.rejects(
+    () => db.query("select delete_result($1, '2000-01-01')", [resultId]),
+    /El resultado cambió/,
+  );
+  const { id: replacedId } = (
+    await db.query<{ id: string }>("select id from scans where status = 'replaced' limit 1")
+  ).rows[0];
+  const cleanupPaths = [`${u}/${replacedId}.jpg`, `${u}/${replacedId}-thumb.jpg`];
+  await db.query(
+    `insert into attachments(id, scan_id, path, thumbnail_path, bytes, mime)
+     values ('delete-test', $3, $1, $2, 20, 'image/jpeg')`,
+    [...cleanupPaths, replacedId],
+  );
+  assert.equal(
+    (await db.query("select id from attachments where id = 'delete-test'")).rows.length,
+    1,
+  );
+  await db.query(
+    "insert into storage.objects(bucket_id, name) values ('scans', $1), ('scans', $2)",
+    cleanupPaths,
+  );
+  assert.deepEqual((await deleteResult()).rows[0].paths.sort(), cleanupPaths.toSorted());
+  assert.equal((await db.query("select id from results")).rows.length, 1);
+  await db.query("delete from storage.objects where name = any($1::text[])", [cleanupPaths]);
+  assert.deepEqual((await deleteResult()).rows[0].paths, []);
+  for (const table of ["results", "scans", "answers", "manual_grades", "attachments"]) {
+    assert.equal((await db.query(`select * from ${table}`)).rows.length, 0);
+  }
+  await asUser(other);
+  assert.equal((await db.query("select id from results")).rows.length, 1);
+  ok("Eliminar un resultado limpia sus capturas y notas después de borrar los archivos del propietario");
+
+  const cloneVersion = (id: string) => db.query(
+    `insert into versions(id, exam_id, label, questions, items, page_count, scale_maximum)
+     select $1, exam_id, label, questions, items, page_count, scale_maximum from versions where id = 'v'`,
+    [id],
+  );
+  await cloneVersion("unused-version");
+  assert.deepEqual((await db.query("select remove_version('unused-version') as status")).rows, [{ status: "deleted" }]);
+  assert.equal((await db.query("select id from versions where id = 'unused-version'")).rows.length, 0);
+  await assert.rejects(() => commit({ ...scan("deleted-version-scan", "d"), version_id: "unused-version" }, answer, "compare"));
+
+  const archivedImage = `${other}/three.jpg`;
+  await db.query("insert into storage.objects(bucket_id,name) values ('scans',$1)", [archivedImage]);
+  await db.query("insert into attachments(id,scan_id,path,bytes,mime) values ('archived-evidence','three',$1,20,'image/jpeg')", [archivedImage]);
+  assert.deepEqual((await db.query("select remove_version('v') as status")).rows, [{ status: "archived" }]);
+  assert.equal((await db.query("select id from versions where id = 'v' and archived_at is null")).rows.length, 0);
+  assert.equal((await db.query("select id from attachments where id = 'archived-evidence'")).rows.length, 1);
+  assert.equal((await db.query("select name from storage.objects where name = $1", [archivedImage])).rows.length, 1);
+  await assert.rejects(() => commit(scan("retired-version-scan", "d"), answer, "compare"), /no admite nuevos escaneos/);
+  await assert.rejects(
+    () => db.query("insert into storage.objects(bucket_id,name) values ('scans',$1)", [`${other}/three-thumb.jpg`]),
+    /row-level security/,
+  );
+  await cloneVersion("exam-archive-test");
+  ok("Se borra la versión vacía y se conserva la evidencia de la retirada, que ya no admite escaneos ni imágenes");
+  await db.exec(
+    `insert into questions(id,prompt,payload) values ('delete-bank','Pregunta de prueba','{}');
+     insert into exams(id,title,question_ids) values ('bank-link','Evaluación de prueba',array['delete-bank']);`,
+  );
+  await assert.rejects(
+    () => db.query("select delete_bank_question('delete-bank')"),
+    /evaluación depende/,
+  );
+  await db.exec(
+    `update exams set settings = '{"localQuestions":[{"id":"delete-bank"}]}' where id = 'bank-link';`,
+  );
+  await db.query("select delete_bank_question('delete-bank')");
+  assert.equal((await db.query("select id from questions where id = 'delete-bank'")).rows.length, 0);
+  assert.equal((await db.query("select id from exams where id = 'bank-link'")).rows.length, 1);
+  ok("Eliminar del banco protege evaluaciones que todavía dependen de esa pregunta");
+  await db.exec("insert into exams(id,title) values ('numbered-exam','Versiones numeradas')");
+  const addNumberedVersion = async (id: string) =>
+    (await db.query<{ label: string }>(
+      `insert into versions(id, exam_id, questions, items, page_count, scale_maximum)
+       select $1, 'numbered-exam', questions, items, page_count, scale_maximum
+       from versions where id = 'v' returning label`,
+      [id],
+    )).rows[0].label;
+  assert.equal(await addNumberedVersion("numbered-first"), "Original");
+  assert.equal(await addNumberedVersion("numbered-second"), "Original 1");
+  await db.query("select remove_version('numbered-second')");
+  assert.equal(await addNumberedVersion("numbered-third"), "Original 2");
+  ok("Las versiones se numeran por evaluación y no reutilizan el número de una versión eliminada");
+  await asUser(admin);
+  await assert.rejects(
+    () => db.query("select archive_evaluation('e', 0)"),
+    /ya no está disponible/,
+  );
+  await asUser(other);
+  await assert.rejects(
+    () => db.query("select archive_evaluation('e', 100)"),
+    /ya no está disponible/,
+  );
+  await db.query("select archive_evaluation('e', 0)");
+  assert.equal(
+    (await db.query("select id from exams where id = 'e' and archived_at is null")).rows.length,
+    0,
+  );
+  assert.equal((await db.query("select id from results")).rows.length, 1);
+  assert.equal((await db.query("select id from scans")).rows.length, 1);
+  await assert.rejects(
+    () => commit({ ...scan("archived-scan", "d"), version_id: "exam-archive-test" }, answer, "compare"),
+    /nuevas hojas o escaneos/,
+  );
+  await assert.rejects(
+    () => db.query(
+      `insert into versions(id, exam_id, label, questions, items, page_count, scale_maximum)
+       select 'archived-version', exam_id, label, questions, items, page_count, scale_maximum from versions where id = 'v'`,
+    ),
+    /nuevas hojas o escaneos/,
+  );
+  assert.equal(
+    (await db.query("update exams set archived_at = null where id = 'e' returning id")).rows.length,
+    0,
+  );
+  ok("Archivar conserva el historial e impide nuevas versiones y escaneos incluso por RPC");
+  await db.exec("insert into teachers(id,name) values('catalog-teacher','Docente'); insert into courses(id,name,teacher_id) values('catalog-course','Curso','catalog-teacher')");
+  await assert.rejects(
+    () => db.query("delete from teachers where id = 'catalog-teacher'"),
+    /foreign key/,
+  );
+  await assert.rejects(
+    () => db.query("select admin_remove_user($1)", [admin]),
+    /Solo un administrador/,
+  );
+  await asUser(admin);
+  await assert.rejects(
+    () => db.query("select admin_remove_user($1)", [admin]),
+    /tu propia cuenta/,
+  );
+  assert.equal((await db.query("delete from courses where id = 'catalog-course' returning id")).rows.length, 0);
+  await asUser(other);
+  assert.equal((await db.query("delete from courses where id = 'catalog-course' returning id")).rows.length, 1);
+  assert.equal((await db.query("delete from teachers where id = 'catalog-teacher' returning id")).rows.length, 1);
+  await asUser(admin);
+  await db.query("select admin_set_role($1, 'admin')", [other]);
+  await db.query("select admin_remove_user($1)", [other]);
+  assert.equal((await db.query("select id from results where owner_id = $1", [other])).rows.length, 1);
+  await asUser(other);
+  assert.equal(
+    (await db.query<{ active: boolean }>("select account_is_active() as active")).rows[0].active,
+    false,
+  );
+  assert.equal((await db.query("select id from results")).rows.length, 0);
+  await assert.rejects(
+    () => db.query("select archive_evaluation('e', 1)"),
+    /ya no tiene acceso/,
+  );
+  await assert.rejects(
+    () => db.query("select admin_remove_user($1)", [admin]),
+    /Solo un administrador/,
+  );
+  ok("Solo otro administrador retira una cuenta; el acceso termina y se conserva su historial");
   await mkdir("artifacts", { recursive: true });
   await writeFile(
     "artifacts/db-verification.json",

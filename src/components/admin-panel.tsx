@@ -1,8 +1,10 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { browserClient } from "@/lib/supabase/client";
 import { Heading, Pager, errorText, Empty } from "./common";
 import { resultQuery, emptyFilters, type ResultRow } from "@/lib/result-query";
+import { DeleteConfirmation } from "./delete-confirmation";
+import { useWorkspace } from "./workspace-context";
 type Profile = {
   id: string;
   email: string;
@@ -10,6 +12,9 @@ type Profile = {
   role: "teacher" | "admin";
 };
 export function AdminPanel() {
+  const { id: currentUserId } = useWorkspace();
+  const deleteDialogRef = useRef<HTMLDialogElement>(null);
+  const roleDialogRef = useRef<HTMLDialogElement>(null);
   const [users, setUsers] = useState<Profile[]>([]),
     [resultOwners, setResultOwners] = useState<Record<string, string>>({}),
     [results, setResults] = useState<ResultRow[]>([]),
@@ -20,12 +25,15 @@ export function AdminPanel() {
     [owner, setOwner] = useState(""),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false),
+    [userToRemove, setUserToRemove] = useState<Profile | null>(null),
+    [userToChange, setUserToChange] = useState<Profile | null>(null),
     [query, setQuery] = useState("");
   const load = useCallback(async () => {
     const db = browserClient();
     let q = db
       .from("profiles")
       .select("id,email,display_name,role", { count: "exact" })
+      .is("removed_at", null)
       .order("email")
       .range(userPage * 25, userPage * 25 + 24);
     if (query) q = q.ilike("email", `%${query.replaceAll("%", "")}%`);
@@ -60,6 +68,44 @@ export function AdminPanel() {
     const timer = setTimeout(() => void load(), 200);
     return () => clearTimeout(timer);
   }, [load]);
+  const nextRole = userToChange?.role === "admin" ? "teacher" : "admin";
+  async function changeRole() {
+    if (!userToChange || busy) return;
+    setBusy(true);
+    setMessage("");
+    roleDialogRef.current?.close();
+    try {
+      const { error } = await browserClient().rpc("admin_set_role", {
+        p_user: userToChange.id,
+        p_role: nextRole,
+      });
+      if (error) throw error;
+      setMessage("Rol actualizado.");
+      await load();
+    } catch (error) {
+      setMessage(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function removeUser() {
+    if (!userToRemove || userToRemove.id === currentUserId || busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const { error } = await browserClient().rpc("admin_remove_user", {
+        p_user: userToRemove.id,
+      });
+      if (error) throw error;
+      setMessage("Cuenta retirada. Sus calificaciones siguen en el historial.");
+      if (userPage > 0 && users.length === 1) setUserPage(userPage - 1);
+      else await load();
+    } catch (error) {
+      setMessage(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  }
   async function create(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setBusy(true);
@@ -175,27 +221,28 @@ export function AdminPanel() {
                       <button
                         className="text-button"
                         disabled={busy}
-                        onClick={async () => {
-                          setBusy(true);
-                          const { error } = await browserClient().rpc(
-                            "admin_set_role",
-                            {
-                              p_user: u.id,
-                              p_role: u.role === "admin" ? "teacher" : "admin",
-                            },
-                          );
-                          if (error) setMessage(error.message);
-                          else {
-                            setMessage("Rol actualizado.");
-                            await load();
-                          }
-                          setBusy(false);
+                        onClick={() => {
+                          setUserToChange(u);
+                          roleDialogRef.current?.showModal();
                         }}
                       >
                         {u.role === "admin"
                           ? "Convertir en docente"
                           : "Hacer administrador"}
                       </button>
+                      {u.id !== currentUserId && (
+                        <button
+                          type="button"
+                          className="danger"
+                          disabled={busy}
+                          onClick={() => {
+                            setUserToRemove(u);
+                            deleteDialogRef.current?.showModal();
+                          }}
+                        >
+                          Eliminar cuenta
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -256,6 +303,45 @@ export function AdminPanel() {
         )}
         <Pager page={page} count={count} setPage={setPage} />
       </section>
+      <dialog
+        ref={roleDialogRef}
+        className="card result-delete-dialog"
+        aria-labelledby="change-role-title"
+        aria-describedby="change-role-description"
+      >
+        <h2 id="change-role-title">Confirmar cambio de rol</h2>
+        <p><strong>{userToChange?.email}</strong></p>
+        <p id="change-role-description">
+          {nextRole === "admin"
+            ? "La cuenta podrá administrar usuarios y consultar las calificaciones de todos los docentes."
+            : "La cuenta perderá el acceso a Administración y conservará su espacio docente."}
+        </p>
+        <div className="actions">
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => roleDialogRef.current?.close()}
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            disabled={busy || !userToChange}
+            onClick={() => void changeRole()}
+          >
+            {nextRole === "admin" ? "Hacer administrador" : "Convertir en docente"}
+          </button>
+        </div>
+      </dialog>
+      <DeleteConfirmation
+        dialogRef={deleteDialogRef}
+        title="Eliminar acceso de la cuenta"
+        description="La cuenta perderá el acceso a CRAMER EVAL. Sus calificaciones e imágenes se conservarán."
+        confirmLabel="Eliminar acceso"
+        onConfirm={() => void removeUser()}
+      >
+        <p><strong>{userToRemove?.email}</strong></p>
+      </DeleteConfirmation>
     </>
   );
 }

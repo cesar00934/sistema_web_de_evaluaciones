@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { browserClient } from "@/lib/supabase/client";
 import { useWorkspace } from "./workspace-context";
 export function Heading({
@@ -41,10 +41,14 @@ export function Pager({
   page,
   count,
   setPage,
+  pageSize = 25,
+  disabled = false,
 }: {
   page: number;
   count: number;
   setPage: (n: number) => void;
+  pageSize?: number;
+  disabled?: boolean;
 }) {
   return (
     <div className="pager">
@@ -55,7 +59,7 @@ export function Pager({
         <button
           type="button"
           className="secondary"
-          disabled={!page}
+          disabled={disabled || !page}
           onClick={() => setPage(page - 1)}
         >
           Anterior
@@ -63,7 +67,7 @@ export function Pager({
         <button
           type="button"
           className="secondary"
-          disabled={(page + 1) * 25 >= count}
+          disabled={disabled || (page + 1) * pageSize >= count}
           onClick={() => setPage(page + 1)}
         >
           Siguiente
@@ -79,26 +83,34 @@ export function useRows<T>(
   searchColumn: string,
   page: number,
   order = "id",
+  onlyWhenNull?: string,
+  pageSize = 25,
+  ascending = true,
 ) {
   const { id: ownerId } = useWorkspace();
+  const latestRequestRef = useRef(0);
   const [rows, setRows] = useState<T[]>([]),
     [count, setCount] = useState(0),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true);
   const load = useCallback(async () => {
+    const request = ++latestRequestRef.current;
     setLoading(true);
     let query = browserClient()
       .from(table)
       .select(columns, { count: "exact" })
       .eq("owner_id", ownerId)
-      .order(order)
-      .range(page * 25, page * 25 + 24);
+      .order(order, { ascending })
+      .range(page * pageSize, (page + 1) * pageSize - 1);
+    if (order !== "id") query = query.order("id");
+    if (onlyWhenNull) query = query.is(onlyWhenNull, null);
     if (filter)
       query = query.ilike(
         searchColumn,
         `%${filter.replaceAll("%", "").replaceAll("_", "")}%`,
       );
     const { data, error, count } = await query;
+    if (request !== latestRequestRef.current) return;
     if (error) setError(error.message);
     else {
       setRows((data ?? []) as T[]);
@@ -106,7 +118,7 @@ export function useRows<T>(
       setError("");
     }
     setLoading(false);
-  }, [table, columns, filter, searchColumn, page, order, ownerId]);
+  }, [table, columns, filter, searchColumn, page, order, ownerId, onlyWhenNull, pageSize, ascending]);
   useEffect(() => {
     let active = true;
     const t = setTimeout(

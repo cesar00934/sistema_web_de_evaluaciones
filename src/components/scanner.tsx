@@ -32,9 +32,7 @@ interface PendingImage {
 }
 export function Scanner() {
   const { id: ownerId } = useWorkspace();
-  const [vQuery, setVQuery] = useState(""),
-    [sQuery, setSQuery] = useState(""),
-    [version, setVersion] = useState<Version | null>(null),
+  const [sQuery, setSQuery] = useState(""),
     [student, setStudent] = useState(""),
     [confirmedStudent, setConfirmedStudent] = useState<{
       id: string;
@@ -43,7 +41,6 @@ export function Scanner() {
       grade: string;
       section: string;
     } | null>(null),
-    [page, setPage] = useState(1),
     [jobs, setJobs] = useState<Job[]>([]),
     [pending, setPending] = useState<PendingImage[]>([]),
     [preparing, setPreparing] = useState(false),
@@ -60,17 +57,8 @@ export function Scanner() {
     pendingRef = useRef<PendingImage[]>([]),
     staging = useRef(false),
     mounted = useRef(true),
-    requestedVersion = useRef(""),
     active = useRef(false);
-  const versions = useRows<{ id: string; label: string; exam_id: string }>(
-      "versions",
-      "id,label,exam_id",
-      vQuery,
-      "label",
-      0,
-      "created_at",
-    ),
-    students = useRows<{
+  const students = useRows<{
       id: string;
       first_names: string;
       last_names: string;
@@ -149,33 +137,39 @@ export function Scanner() {
           try {
             const { identifySheet } = await import("@/lib/sheet-identity");
             item.identity = identifySheet(img);
-            if (item.identity) {
-              const key = JSON.stringify([
-                item.identity.examId,
-                item.identity.versionId,
-              ]);
-              let data = verifiedVersions.get(key);
-              if (!data) {
-                const result = await browserClient()
-                  .from("versions")
-                  .select("id,exam_id,label,questions,items,page_count")
-                  .eq("owner_id", ownerId)
-                  .eq("id", item.identity.versionId)
-                  .eq("exam_id", item.identity.examId)
-                  .single();
-                if (result.error || !result.data)
-                  throw Error(
-                    "El QR identifica una versión que no está disponible en tu cuenta. Comprueba el examen y vuelve a cargar la hoja.",
-                  );
-                data = result.data as Version;
-                verifiedVersions.set(key, data);
-              }
-              if (item.identity.pageNumber > sheetLayout(data.questions).length)
+            if (!item.identity)
+              throw Error(
+                "No se encontró un QR válido. Vuelve a capturar la hoja con el código completo y nítido.",
+              );
+            const key = JSON.stringify([
+              item.identity.examId,
+              item.identity.versionId,
+            ]);
+            let data = verifiedVersions.get(key);
+            if (!data) {
+              const result = await browserClient()
+                .from("versions")
+                .select(
+                  "id,exam_id,label,questions,items,page_count,exams!inner(archived_at)",
+                )
+                .is("exams.archived_at", null)
+                .is("archived_at", null)
+                .eq("owner_id", ownerId)
+                .eq("id", item.identity.versionId)
+                .eq("exam_id", item.identity.examId)
+                .single();
+              if (result.error || !result.data)
                 throw Error(
-                  "El QR indica una página que no pertenece a esta versión.",
+                  "El QR identifica una versión que no está disponible en tu cuenta. Comprueba el examen y vuelve a cargar la hoja.",
                 );
-              item.detectedVersion = data;
+              data = result.data as Version;
+              verifiedVersions.set(key, data);
             }
+            if (item.identity.pageNumber > sheetLayout(data.questions).length)
+              throw Error(
+                "El QR indica una página que no pertenece a esta versión.",
+              );
+            item.detectedVersion = data;
           } catch (e) {
             item.detectionError = errorText(e);
           }
@@ -198,13 +192,9 @@ export function Scanner() {
   }
   const previewImage =
     pending.find((p) => p.id === selectedImage) ?? pending[0];
-  const manualNeeded = pending.some((p) => !p.identity && !p.detectionError);
   const assignmentReady =
     pending.length > 0 &&
-    pending.every(
-      (p) =>
-        !p.detectionError && (p.detectedVersion || (!p.identity && version)),
-    );
+    pending.every((p) => !p.detectionError && p.identity && p.detectedVersion);
   useEffect(() => {
     if (!pending.length) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -303,6 +293,12 @@ export function Scanner() {
     session?: Awaited<ReturnType<typeof requireUser>>,
   ) {
     const { db, user } = session ?? (await requireUser());
+    const { data: acceptsUpload, error: accessError } = await db.rpc(
+      "scan_accepts_upload",
+      { p_scan: String(job.scan!.id) },
+    );
+    if (accessError) throw accessError;
+    if (!acceptsUpload) throw Error("Esta versión ya no admite nuevas imágenes.");
     const path = job.path ?? `${user.id}/${job.scan!.id}.jpg`;
     let last: unknown;
     for (let attempt = 0; attempt < 2; attempt++)
@@ -334,6 +330,14 @@ export function Scanner() {
       },
       { onConflict: "owner_id,scan_id" },
     );
+    if (error?.code === "23503") {
+      // The scan was deleted while its image was uploading.
+      const { error: cleanupError } = await db.storage
+        .from("scans")
+        .remove([path, ...(thumbnailPath ? [thumbnailPath] : [])]);
+      if (cleanupError) throw cleanupError;
+      throw Error("El resultado se eliminó durante la carga.");
+    }
     if (error) throw error;
     update(job.id, {
       state: "Corrección e imagen guardadas",
@@ -349,7 +353,7 @@ export function Scanner() {
   async function process() {
     if (!assignmentReady || !student) {
       setMessage(
-        "Confirma al alumno y revisa las imágenes sin versión detectada antes de escanear y guardar.",
+        "Confirma al alumno y verifica que todas las hojas del lote tengan un QR válido.",
       );
       return;
     }
@@ -381,17 +385,20 @@ export function Scanner() {
         )
           throw Error("Usa JPG, PNG o WebP de hasta 20 MB");
         update(job.id, { state: "Reconociendo imagen original…" });
-        const assignedVersion = batch[i].detectedVersion ?? version;
-        if (!assignedVersion || batch[i].detectionError)
-          throw Error("Revisa la versión de esta imagen antes de procesarla.");
+        const { detectedVersion: assignedVersion, identity, detectionError } =
+          batch[i];
+        if (!assignedVersion || !identity || detectionError)
+          throw Error("La hoja debe tener un QR válido antes de procesarla.");
         const result = await recognize(
           file,
           assignedVersion,
-          batch[i].identity?.pageNumber ?? page,
+          identity.pageNumber,
           ocr,
           attachment,
         );
         if (!result.ok) throw Error(result.error);
+        if (result.page !== identity.pageNumber)
+          throw Error("La página reconocida no coincide con el QR.");
         let transcript = "";
         if (result.writtenWarning) result.warning = result.writtenWarning;
         if (result.written?.length) {
@@ -551,7 +558,7 @@ export function Scanner() {
                       {p.detectionError ??
                         (p.detectedVersion
                           ? `QR: ${p.detectedVersion.label} · Página ${p.identity!.pageNumber}`
-                          : "Sin QR legible: elige una versión manualmente.")}
+                          : "QR no disponible.")}
                     </small>
                     <button
                       className="text-button"
@@ -606,52 +613,6 @@ export function Scanner() {
               {previewImage.detectionError}
             </p>
           )}
-          {(!pending.length || manualNeeded) && (
-            <label>
-              Versión manual para imágenes sin QR
-              <input
-                value={vQuery}
-                placeholder="ORIGINAL, A, B…"
-                onChange={(e) => setVQuery(e.target.value)}
-              />
-              <select
-                aria-label="Versión del examen"
-                value={version?.id ?? ""}
-                disabled={busy}
-                onChange={async (e) => {
-                  const id = e.target.value;
-                  requestedVersion.current = id;
-                  setVersion(null);
-                  if (!id) {
-                    setVersion(null);
-                    return;
-                  }
-                  const { data, error } = await browserClient()
-                    .from("versions")
-                    .select("id,exam_id,label,questions,items,page_count")
-                    .eq("owner_id", ownerId)
-                    .eq("id", id)
-                    .single();
-                  if (requestedVersion.current !== id) return;
-                  if (error) setMessage(error.message);
-                  else {
-                    setVersion(data);
-                    setPage(1);
-                  }
-                }}
-              >
-                <option value="">Selecciona la versión</option>
-                {version && !versions.rows.some((v) => v.id === version.id) && (
-                  <option value={version.id}>{version.label}</option>
-                )}
-                {versions.rows.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.label} · {v.exam_id.slice(0, 8)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           <label>
             Buscar alumno por apellido
             <input
@@ -686,19 +647,6 @@ export function Scanner() {
               ))}
             </select>
           </label>
-          {(!pending.length || manualNeeded) && (
-            <label>
-              Página manual para imágenes sin QR
-              <input
-                type="number"
-                min={1}
-                max={version?.page_count ?? 1}
-                value={page}
-                disabled={busy}
-                onChange={(e) => setPage(Number(e.target.value))}
-              />
-            </label>
-          )}
           <label className="check">
             <input
               type="checkbox"
@@ -746,10 +694,12 @@ export function Scanner() {
         )}
         <p className="muted">
           {!pending.length
-            ? "Puedes cargar imágenes antes de elegir alumno y versión."
-            : !assignmentReady || !student
-              ? "Confirma al alumno. Si alguna imagen no tiene QR legible, selecciona su versión manualmente; los errores de QR deben corregirse antes de continuar."
-              : "Listo. Al pulsar el botón se reconocerán y guardarán las respuestas para el alumno seleccionado."}
+            ? "Carga hojas OMR con QR y confirma al alumno."
+            : !assignmentReady
+              ? "Quita o vuelve a capturar las hojas con errores de QR para continuar."
+              : !student
+                ? "Confirma al alumno para continuar."
+                : "Listo. Al pulsar el botón se reconocerán y guardarán las respuestas para el alumno seleccionado."}
         </p>
         <button
           disabled={busy || preparing || !assignmentReady || !student}
@@ -759,9 +709,9 @@ export function Scanner() {
           {busy ? "Escaneando y guardando…" : "Escanear y guardar"}
         </button>
       </section>
-      {(message || versions.error || students.error) && (
+      {(message || students.error) && (
         <div role="status" className="notice">
-          {message || versions.error || students.error}
+          {message || students.error}
         </div>
       )}
       {jobs.length > 0 && (
