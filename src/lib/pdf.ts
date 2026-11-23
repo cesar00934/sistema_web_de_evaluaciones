@@ -10,8 +10,7 @@ import {
 } from "./institutional-pdf";
 export type PdfMode =
   "original" | "sheet" | "answers" | "keys";
-const green = rgb(0.03, 0.49, 0.44),
-  black = rgb(0, 0, 0);
+const black = rgb(0, 0, 0);
 function lines(text: string, font: PDFFont, size: number, width: number) {
   const result: string[] = [];
   for (const paragraph of text.replaceAll("\r", "").split("\n")) {
@@ -52,16 +51,12 @@ export async function generatePdf(
 ) {
   const pdf = await PDFDocument.create();
   pdf.registerFontkit(fontkit);
-  const regular = await pdf.embedFont(
-      await readFile(
-        path.join(process.cwd(), "public/fonts/Roboto-Regular.ttf"),
-      ),
-      { subset: true },
-    ),
-    bold = await pdf.embedFont(
-      await readFile(path.join(process.cwd(), "public/fonts/Roboto-Bold.ttf")),
-      { subset: true },
-    );
+  const [regularBytes, boldBytes] = await Promise.all([
+    readFile(path.join(process.cwd(), "public/fonts/Roboto-Regular.ttf")),
+    readFile(path.join(process.cwd(), "public/fonts/Roboto-Bold.ttf")),
+  ]);
+  const regular = await pdf.embedFont(regularBytes, { subset: true }),
+    bold = await pdf.embedFont(boldBytes, { subset: true });
   function text(
     page: PDFPage,
     value: string,
@@ -229,48 +224,5 @@ export async function generatePdf(
   }
   pdf.setTitle(`${institution} - ${exam.title}`);
   pdf.setAuthor(institution);
-  return pdf.save();
-}
-export async function reportPdf(
-  rows: Record<string, unknown>[],
-  institution: string,
-) {
-  const pdf = await PDFDocument.create();
-  pdf.registerFontkit(fontkit);
-  const font = await pdf.embedFont(
-    await readFile(path.join(process.cwd(), "public/fonts/Roboto-Regular.ttf")),
-    { subset: true },
-  );
-  let page = pdf.addPage([842, 595]),
-    y = 540;
-  const header = () => {
-    page.drawText(`${institution} · Resultados académicos`, {
-      x: 35,
-      y: 555,
-      font,
-      size: 16,
-      color: green,
-    });
-    page.drawText("Alumno / Evaluación / Nota / Pendientes", {
-      x: 35,
-      y: 530,
-      font,
-      size: 10,
-    });
-    y = 505;
-  };
-  header();
-  for (const r of rows) {
-    const value = `${r.student} | ${r.exam} | ${Number(r.grade).toFixed(2)} | ${r.pending}`;
-    for (const l of lines(value, font, 10, 770)) {
-      if (y < 40) {
-        page = pdf.addPage([842, 595]);
-        header();
-      }
-      page.drawText(l, { x: 35, y, font, size: 10 });
-      y -= 16;
-    }
-    y -= 6;
-  }
   return pdf.save();
 }

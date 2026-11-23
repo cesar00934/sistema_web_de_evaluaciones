@@ -7,6 +7,7 @@ import {
   type ResultRow,
 } from "@/lib/result-query";
 import { csvCell } from "@/lib/domain";
+import { pdfResponse } from "@/lib/pdf-response";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 export async function GET(request: NextRequest) {
@@ -24,7 +25,6 @@ export async function GET(request: NextRequest) {
         );
       exportOwner = s.get("owner") ?? "";
     }
-    const scopedFilters: Filters = { ...filters, owner: exportOwner };
     for (const k of [
       "area",
       "bimester",
@@ -37,19 +37,54 @@ export async function GET(request: NextRequest) {
     ] as const)
       filters[k] = (s.get(k) ?? "").slice(0, 200);
     filters.pending = s.get("pending") === "true";
-    const all: ResultRow[] = [];
-    for (let offset = 0; offset < 10000; offset += 500) {
-      const { data, error, count } = await resultQuery(db, {
-        ...filters,
-        owner: scopedFilters.owner,
-      } as Filters).range(offset, offset + 499);
-      if (error) throw error;
-      if ((count ?? 0) > 10000)
-        throw Error(
-          "Exportación limitada a 10 000 resultados; aplica filtros.",
-        );
-      all.push(...(data as unknown as ResultRow[]));
-      if ((data as unknown as ResultRow[]).length < 500) break;
+    const format = s.get("format") ?? "csv";
+    if (!["csv", "xlsx", "pdf"].includes(format))
+      throw Error("Formato inválido");
+    const scopedFilters: Filters = { ...filters, owner: exportOwner };
+    const pageSize = 500;
+    const fetchPage = (offset: number) =>
+      resultQuery(db, scopedFilters, offset === 0).range(
+        offset,
+        offset + pageSize - 1,
+      );
+    const first = await fetchPage(0);
+    if (first.error) throw first.error;
+    const total = first.count ?? 0;
+    const maximum = format === "pdf" ? 30_000 : 10_000;
+    if (total > maximum)
+      throw Error(
+        `El reporte admite hasta ${maximum.toLocaleString("es-PE")} resultados. Aplica filtros para dividirlo.`,
+      );
+    const all = (first.data ?? []) as unknown as ResultRow[];
+    for (let offset = pageSize; offset < total; offset += pageSize * 5) {
+      const batch = await Promise.all(
+        Array.from(
+          { length: Math.min(5, Math.ceil((total - offset) / pageSize)) },
+          (_, index) => fetchPage(offset + index * pageSize),
+        ),
+      );
+      for (const result of batch) {
+        if (result.error) throw result.error;
+        all.push(...(result.data as unknown as ResultRow[]));
+      }
+    }
+    if (format === "pdf") {
+      const [{ academicReportPdf }, { data: settings }] = await Promise.all([
+        import("@/lib/academic-report-pdf"),
+        db
+          .from("settings")
+          .select("institution")
+          .eq("owner_id", user.id)
+          .maybeSingle(),
+      ]);
+      return pdfResponse(
+        await academicReportPdf(
+          all,
+          settings?.institution ?? "COLEGIO CRAMER",
+          filters,
+        ),
+        "registro-calificaciones.pdf",
+      );
     }
     const rows = all.map((r) => ({
       student: `${r.students.last_names}, ${r.students.first_names}`,
@@ -76,7 +111,6 @@ export async function GET(request: NextRequest) {
       "Sección",
     ];
     const values = rows.map((r) => Object.values(r));
-    const format = s.get("format") ?? "csv";
     let bytes: Buffer, type: string;
     if (format === "csv") {
       bytes = Buffer.from(
@@ -92,17 +126,6 @@ export async function GET(request: NextRequest) {
       bytes = await reportSpreadsheet(headers, values);
       type =
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-    } else if (format === "pdf") {
-      const { reportPdf } = await import("@/lib/pdf"),
-        { data: settings } = await db
-          .from("settings")
-          .select("institution")
-          .eq("owner_id", user.id)
-          .maybeSingle();
-      bytes = Buffer.from(
-        await reportPdf(rows, settings?.institution ?? "COLEGIO CRAMER"),
-      );
-      type = "application/pdf";
     } else throw Error("Formato inválido");
     if (bytes.length > 4_000_000)
       throw Error(

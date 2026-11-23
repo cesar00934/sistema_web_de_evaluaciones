@@ -1,10 +1,10 @@
 "use client";
+import { useTabState } from "./use-tab-state";
 import { useEffect, useRef, useState } from "react";
 import { Camera, Upload, ScanLine } from "lucide-react";
 import { Heading, useRows, requireUser, errorText } from "./common";
 import { browserClient } from "@/lib/supabase/client";
 import { sheetLayout, type Version, type Answer } from "@/lib/domain";
-import { uploadScan } from "@/lib/uploads";
 import { recognize } from "@/lib/worker-client";
 import { useWorkspace } from "./workspace-context";
 import type { SheetIdentity } from "@/lib/sheet-identity";
@@ -12,15 +12,10 @@ interface Job {
   id: string;
   name: string;
   state: string;
-  progress: number;
   error?: string;
   scan?: Record<string, unknown>;
   answers?: Answer[];
-  stored?: Blob;
-  thumbnail?: Blob;
   conflict?: string;
-  path?: string;
-  disposition?: string;
 }
 interface PendingImage {
   id: string;
@@ -33,7 +28,6 @@ interface PendingImage {
 export function Scanner() {
   const { id: ownerId } = useWorkspace();
   const [sQuery, setSQuery] = useState(""),
-    [student, setStudent] = useState(""),
     [confirmedStudent, setConfirmedStudent] = useState<{
       id: string;
       first_names: string;
@@ -50,8 +44,8 @@ export function Scanner() {
     [cameras, setCameras] = useState<MediaDeviceInfo[]>([]),
     [camera, setCamera] = useState(""),
     [streaming, setStreaming] = useState(false),
-    [ocr, setOcr] = useState(false),
-    [attachment, setAttachment] = useState(true);
+    [ocr, setOcr] = useTabState("scanner-ocr", false);
+  const student = confirmedStudent?.id ?? "";
   const video = useRef<HTMLVideoElement>(null),
     stream = useRef<MediaStream | null>(null),
     pendingRef = useRef<PendingImage[]>([]),
@@ -59,19 +53,23 @@ export function Scanner() {
     mounted = useRef(true),
     active = useRef(false);
   const students = useRows<{
-      id: string;
-      first_names: string;
-      last_names: string;
-      grade: string;
-      section: string;
-    }>(
-      "students",
-      "id,first_names,last_names,grade,section",
-      sQuery,
-      "last_names",
-      0,
-      "last_names",
-    );
+    id: string;
+    first_names: string;
+    last_names: string;
+    grade: string;
+    section: string;
+  }>(
+    "students",
+    "id,first_names,last_names,grade,section",
+    sQuery.trim(),
+    "last_names",
+    0,
+    "last_names",
+  );
+  const studentSearch = sQuery.trim().toLocaleLowerCase("es");
+  const suggestions = students.rows.filter((candidate) =>
+    candidate.last_names.toLocaleLowerCase("es").includes(studentSearch),
+  );
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -82,6 +80,46 @@ export function Scanner() {
       pendingRef.current = [];
     };
   }, []);
+  useEffect(() => {
+    if (!pending.length && !busy && !preparing) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    function confirmNavigation(event: MouseEvent) {
+      if (!(event.target instanceof Element)) return;
+      const link = event.target.closest<HTMLAnchorElement>("a[href]");
+      if (
+        !link ||
+        link.target ||
+        link.download ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.altKey
+      )
+        return;
+      const destination = new URL(link.href, location.href);
+      if (
+        destination.origin !== location.origin ||
+        destination.pathname === location.pathname
+      )
+        return;
+      if (
+        busy ||
+        preparing ||
+        !window.confirm("Hay hojas sin guardar. ¿Salir del escáner?")
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (busy || preparing)
+          setMessage("Espera a que termine el procesamiento antes de salir.");
+      }
+    }
+    window.addEventListener("beforeunload", warn);
+    document.addEventListener("click", confirmNavigation, true);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      document.removeEventListener("click", confirmNavigation, true);
+    };
+  }, [pending.length, busy, preparing]);
   const update = (id: string, patch: Partial<Job>) =>
     setJobs((j) => j.map((v) => (v.id === id ? { ...v, ...patch } : v)));
   function replacePending(next: PendingImage[]) {
@@ -245,8 +283,13 @@ export function Scanner() {
       );
     }
   }
-  async function persist(job: Job, resolution = "reject") {
-    const { db, user } = await requireUser();
+  async function persist(
+    job: Job,
+    resolution = "reject",
+    session?: Awaited<ReturnType<typeof requireUser>>,
+  ) {
+    const { db, user } = session ?? (await requireUser());
+    if (user.id !== ownerId) throw Error("La cuenta cambió. Recarga la página para continuar.");
     const { data, error } = await db.rpc("commit_scan", {
       p_scan: job.scan,
       p_answers: job.answers,
@@ -263,91 +306,19 @@ export function Scanner() {
     if (data.disposition === "duplicate") {
       update(job.id, {
         state: "Duplicado: ya estaba registrado",
-        disposition: "duplicate",
-        stored: undefined,
-        thumbnail: undefined,
+        error: undefined,
+        conflict: undefined,
         answers: undefined,
         scan: undefined,
       });
       return;
     }
-    if (!job.stored) {
-      update(job.id, {
-        state: "Corrección guardada · Sin imagen",
-        conflict: undefined,
-        disposition: "inserted",
-      });
-      return;
-    }
-    const path = job.path ?? `${user.id}/${job.scan!.id}.jpg`;
     update(job.id, {
-      state: "Nota guardada · Subiendo copia legible…",
-      path,
-      conflict: undefined,
-      disposition: "inserted",
-    });
-    await attach({ ...job, path }, { db, user });
-  }
-  async function attach(
-    job: Job,
-    session?: Awaited<ReturnType<typeof requireUser>>,
-  ) {
-    const { db, user } = session ?? (await requireUser());
-    const { data: acceptsUpload, error: accessError } = await db.rpc(
-      "scan_accepts_upload",
-      { p_scan: String(job.scan!.id) },
-    );
-    if (accessError) throw accessError;
-    if (!acceptsUpload) throw Error("Esta versión ya no admite nuevas imágenes.");
-    const path = job.path ?? `${user.id}/${job.scan!.id}.jpg`;
-    let last: unknown;
-    for (let attempt = 0; attempt < 2; attempt++)
-      try {
-        await uploadScan(path, job.stored!, (n) =>
-          update(job.id, { progress: n }),
-        );
-        last = null;
-        break;
-      } catch (e) {
-        last = e;
-        if (attempt === 0) await new Promise((r) => setTimeout(r, 600));
-      }
-    if (last) throw last;
-    const thumbnailPath = job.thumbnail
-      ? path.replace(/\.jpg$/, "-thumb.jpg")
-      : null;
-    if (thumbnailPath)
-      await uploadScan(thumbnailPath, job.thumbnail!, () => {});
-    const { error } = await db.from("attachments").upsert(
-      {
-        id: String(job.scan!.id),
-        owner_id: user.id,
-        scan_id: String(job.scan!.id),
-        path,
-        thumbnail_path: thumbnailPath,
-        bytes: job.stored!.size,
-        mime: "image/jpeg",
-      },
-      { onConflict: "owner_id,scan_id" },
-    );
-    if (error?.code === "23503") {
-      // The scan was deleted while its image was uploading.
-      const { error: cleanupError } = await db.storage
-        .from("scans")
-        .remove([path, ...(thumbnailPath ? [thumbnailPath] : [])]);
-      if (cleanupError) throw cleanupError;
-      throw Error("El resultado se eliminó durante la carga.");
-    }
-    if (error) throw error;
-    update(job.id, {
-      state: "Corrección e imagen guardadas",
-      progress: 100,
-      stored: undefined,
-      thumbnail: undefined,
-      scan: undefined,
-      answers: undefined,
+      state: "Corrección guardada · Sin imagen",
       error: undefined,
       conflict: undefined,
+      answers: undefined,
+      scan: undefined,
     });
   }
   async function process() {
@@ -370,10 +341,10 @@ export function Scanner() {
       id: crypto.randomUUID(),
       name: p.file.name,
       state: "En cola",
-      progress: 0,
     }));
     setJobs((j) => [...initial, ...j].slice(0, 100));
     stop();
+    let session: Awaited<ReturnType<typeof requireUser>> | undefined;
     for (let i = 0; i < batch.length; i++) {
       const file = batch[i].file,
         job = initial[i];
@@ -385,8 +356,11 @@ export function Scanner() {
         )
           throw Error("Usa JPG, PNG o WebP de hasta 20 MB");
         update(job.id, { state: "Reconociendo imagen original…" });
-        const { detectedVersion: assignedVersion, identity, detectionError } =
-          batch[i];
+        const {
+          detectedVersion: assignedVersion,
+          identity,
+          detectionError,
+        } = batch[i];
         if (!assignedVersion || !identity || detectionError)
           throw Error("La hoja debe tener un QR válido antes de procesarla.");
         const result = await recognize(
@@ -394,7 +368,6 @@ export function Scanner() {
           assignedVersion,
           identity.pageNumber,
           ocr,
-          attachment,
         );
         if (!result.ok) throw Error(result.error);
         if (result.page !== identity.pageNumber)
@@ -435,14 +408,13 @@ export function Scanner() {
           ...job,
           scan,
           answers: result.answers,
-          stored: attachment ? result.stored : undefined,
-          thumbnail: attachment ? result.thumbnail : undefined,
         };
         update(job.id, {
           ...full,
           state: result.warning || "Guardando respuestas…",
         });
-        await persist(full);
+        session ??= await requireUser();
+        await persist(full, "reject", session);
         removePending(batch[i].id);
       } catch (e) {
         update(job.id, { state: "Requiere atención", error: errorText(e) });
@@ -595,120 +567,124 @@ export function Scanner() {
             Hasta 50 archivos · 20 MB por imagen · Procesamiento secuencial
           </small>
         </section>
-        <section className="card">
-          <h2>2. Confirma al alumno</h2>
-          {previewImage?.detectedVersion && (
-            <div className="notice" role="status">
-              <strong>
-                Versión detectada automáticamente:{" "}
-                {previewImage.detectedVersion.label}
-              </strong>
-              <br />
-              Página {previewImage.identity!.pageNumber} · Examen{" "}
-              {previewImage.detectedVersion.exam_id.slice(0, 8)}
+        <div className="scan-workflow">
+          <section className="card">
+            <h2>2. Confirma al alumno</h2>
+            {previewImage?.detectedVersion && (
+              <div className="notice" role="status">
+                <strong>
+                  Versión detectada automáticamente:{" "}
+                  {previewImage.detectedVersion.label}
+                </strong>
+                <br />
+                Página {previewImage.identity!.pageNumber} · Examen{" "}
+                {previewImage.detectedVersion.exam_id.slice(0, 8)}
+              </div>
+            )}
+            {previewImage?.detectionError && (
+              <p role="alert" className="error">
+                {previewImage.detectionError}
+              </p>
+            )}
+            <div className="scan-student-search">
+              <label>
+                Buscar alumno por apellido
+                <input
+                  type="search"
+                  autoComplete="off"
+                  value={sQuery}
+                  placeholder="Apellido…"
+                  disabled={busy}
+                  onChange={(event) => {
+                    setConfirmedStudent(null);
+                    setSQuery(event.target.value);
+                  }}
+                />
+              </label>
+              {studentSearch &&
+                (suggestions.length ? (
+                  <ul
+                    className="scan-student-suggestions"
+                    aria-label="Alumnos encontrados"
+                  >
+                    {suggestions.map((candidate) => (
+                      <li key={candidate.id}>
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={busy}
+                          onClick={() => {
+                            setConfirmedStudent(candidate);
+                            setSQuery("");
+                          }}
+                        >
+                          <strong>
+                            {candidate.last_names}, {candidate.first_names}
+                          </strong>
+                          <small>
+                            {candidate.grade} · {candidate.section}
+                          </small>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <small role="status" className="muted">
+                    {students.loading
+                      ? "Buscando alumnos…"
+                      : "No hay coincidencias."}
+                  </small>
+                ))}
+              {confirmedStudent && (
+                <p role="status" className="scan-student-confirmed">
+                  <strong>Alumno confirmado</strong> ·{" "}
+                  {confirmedStudent.last_names}, {confirmedStudent.first_names}
+                </p>
+              )}
             </div>
-          )}
-          {previewImage?.detectionError && (
-            <p role="alert" className="error">
-              {previewImage.detectionError}
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={ocr}
+                disabled={busy}
+                onChange={(e) => setOcr(e.target.checked)}
+              />
+              Transcribir respuestas manuscritas
+            </label>
+          </section>
+          <section className="card scan-submit">
+            <h2>3. Escanear y guardar</h2>
+            {confirmedStudent && (
+              <p>
+                <strong>Alumno:</strong> {confirmedStudent.last_names},{" "}
+                {confirmedStudent.first_names}
+              </p>
+            )}
+            {pending.length > 0 && (
+              <small className="muted">
+                Todas las imágenes del lote se asignarán al mismo alumno. Para
+                otro alumno, procesa un lote aparte.
+              </small>
+            )}
+            <p className="muted">
+              {!pending.length
+                ? "Carga hojas OMR con QR y confirma al alumno."
+                : !assignmentReady
+                  ? "Quita o vuelve a capturar las hojas con errores de QR para continuar."
+                  : !student
+                    ? "Confirma al alumno para continuar."
+                    : "Listo. Al pulsar el botón se reconocerán y guardarán las respuestas para el alumno seleccionado."}
             </p>
-          )}
-          <label>
-            Buscar alumno por apellido
-            <input
-              value={sQuery}
-              placeholder="Apellido…"
-              onChange={(e) => setSQuery(e.target.value)}
-            />
-            <select
-              aria-label="Alumno para este lote"
-              value={student}
-              disabled={busy}
-              onChange={(e) => {
-                setStudent(e.target.value);
-                setConfirmedStudent(
-                  students.rows.find((s) => s.id === e.target.value) ?? null,
-                );
-              }}
+            <button
+              disabled={busy || preparing || !assignmentReady || !student}
+              onClick={() => void process()}
             >
-              <option value="">Selecciona y confirma al alumno</option>
-              {confirmedStudent &&
-                !students.rows.some((s) => s.id === confirmedStudent.id) && (
-                  <option value={confirmedStudent.id}>
-                    {confirmedStudent.last_names},{" "}
-                    {confirmedStudent.first_names} · {confirmedStudent.grade}{" "}
-                    {confirmedStudent.section}
-                  </option>
-                )}
-              {students.rows.map((s) => (
-                <option value={s.id} key={s.id}>
-                  {s.last_names}, {s.first_names} · {s.grade} {s.section}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={attachment}
-              disabled={busy}
-              onChange={(e) => setAttachment(e.target.checked)}
-            />
-            Guardar copia comprimida para revisión
-          </label>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={ocr}
-              disabled={busy}
-              onChange={(e) => setOcr(e.target.checked)}
-            />
-            Leer respuestas escritas con el lector local
-          </label>
-          <p className="muted">
-            El lector manuscrito se ejecuta en este dispositivo. La primera vez
-            descarga el modelo (aprox. 70 MB más el motor) y después puede
-            reutilizar su caché. No envía la imagen a una IA externa. Compara
-            siempre el texto con la hoja; el puntaje de respuestas abiertas lo
-            confirma el docente.
-          </p>
-          <div className="notice">
-            Las páginas sin marcadores o con lectura dudosa se guardan
-            pendientes. Confirma siempre la identidad del alumno.
-          </div>
-        </section>
+              <ScanLine size={18} />
+              {busy ? "Escaneando y guardando…" : "Escanear y guardar"}
+            </button>
+          </section>
+        </div>
       </div>
-      <section className="card scan-submit">
-        <h2>3. Escanear y guardar</h2>
-        {confirmedStudent && (
-          <p>
-            <strong>Alumno:</strong> {confirmedStudent.last_names},{" "}
-            {confirmedStudent.first_names}
-          </p>
-        )}
-        {pending.length > 0 && (
-          <small className="muted">
-            Todas las imágenes del lote se asignarán al mismo alumno. Para otro
-            alumno, procesa un lote aparte.
-          </small>
-        )}
-        <p className="muted">
-          {!pending.length
-            ? "Carga hojas OMR con QR y confirma al alumno."
-            : !assignmentReady
-              ? "Quita o vuelve a capturar las hojas con errores de QR para continuar."
-              : !student
-                ? "Confirma al alumno para continuar."
-                : "Listo. Al pulsar el botón se reconocerán y guardarán las respuestas para el alumno seleccionado."}
-        </p>
-        <button
-          disabled={busy || preparing || !assignmentReady || !student}
-          onClick={() => void process()}
-        >
-          <ScanLine size={18} />
-          {busy ? "Escaneando y guardando…" : "Escanear y guardar"}
-        </button>
-      </section>
       {(message || students.error) && (
         <div role="status" className="notice">
           {message || students.error}
@@ -723,10 +699,9 @@ export function Scanner() {
               <p>{j.state}</p>
               {j.error && (
                 <p className="error">
-                  {j.error}. Si la nota ya se guardó, se conserva sin imagen.
+                  {j.error}
                 </p>
               )}
-              {j.progress > 0 && <progress max={100} value={j.progress} />}
               <div className="actions">
                 {j.conflict && (
                   <>
@@ -761,7 +736,6 @@ export function Scanner() {
                         update(j.id, {
                           state: "Descartado; se conserva la página anterior",
                           conflict: undefined,
-                          stored: undefined,
                           answers: undefined,
                           scan: undefined,
                         })
@@ -770,22 +744,6 @@ export function Scanner() {
                       Descartar nueva
                     </button>
                   </>
-                )}
-                {j.error && j.stored && j.scan && (
-                  <button
-                    className="secondary"
-                    disabled={busy}
-                    onClick={async () => {
-                      try {
-                        if (j.disposition === "inserted") await attach(j);
-                        else await persist(j);
-                      } catch (e) {
-                        update(j.id, { error: errorText(e) });
-                      }
-                    }}
-                  >
-                    Reintentar guardado
-                  </button>
                 )}
               </div>
             </div>

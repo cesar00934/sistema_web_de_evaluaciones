@@ -15,22 +15,43 @@ export function PrivateImage({
 }) {
   const [url, setUrl] = useState(""),
     [message, setMessage] = useState(""),
-    [full, setFull] = useState(false);
+    [full, setFull] = useState(false),
+    [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (!autoLoad) return;
-    let active = true;
-    void browserClient()
-      .storage.from(bucket)
-      .createSignedUrl(thumbnail ?? path, 300)
-      .then(({ data, error }) => {
-        if (!active) return;
-        if (error) setMessage(error.message);
-        else setUrl(data.signedUrl);
-      });
+    if (!autoLoad && !attempt) return;
+    const request = new AbortController();
+    let objectUrl = "";
+    setUrl("");
+    setMessage("");
+    async function load() {
+      try {
+        const { data, error } = await browserClient()
+          .storage.from(bucket)
+          .download(
+            full ? path : (thumbnail ?? path),
+            {},
+            {
+              signal: request.signal,
+              cache: "no-store",
+            },
+          );
+        if (request.signal.aborted) return;
+        if (error || !data) throw error;
+        objectUrl = URL.createObjectURL(data);
+        setUrl(objectUrl);
+      } catch {
+        if (!request.signal.aborted)
+          setMessage(
+            "Imagen no disponible. Las respuestas y notas se conservan.",
+          );
+      }
+    }
+    void load();
     return () => {
-      active = false;
+      request.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [autoLoad, path, bucket, thumbnail]);
+  }, [autoLoad, path, bucket, thumbnail, full, attempt]);
   return (
     <div>
       {url ? (
@@ -50,30 +71,18 @@ export function PrivateImage({
         <button
           type="button"
           className="secondary"
-          onClick={async () => {
-            const { data, error } = await browserClient()
-              .storage.from(bucket)
-              .createSignedUrl(thumbnail && !full ? thumbnail : path, 300);
-            if (error) setMessage(error.message);
-            else setUrl(data.signedUrl);
-          }}
+          onClick={() => setAttempt((count) => count + 1)}
         >
-          {thumbnail && !full ? "Ver miniatura" : "Ver imagen (5 minutos)"}
+          {thumbnail && !full ? "Ver miniatura" : "Ver imagen"}
         </button>
       )}
       {thumbnail && url && !full && (
         <button
           type="button"
           className="text-button"
-          onClick={async () => {
-            const { data, error } = await browserClient()
-              .storage.from(bucket)
-              .createSignedUrl(path, 300);
-            if (error) setMessage(error.message);
-            else {
-              setFull(true);
-              setUrl(data.signedUrl);
-            }
+          onClick={() => {
+            setFull(true);
+            setAttempt((count) => count + 1);
           }}
         >
           Abrir imagen completa

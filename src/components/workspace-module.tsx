@@ -8,9 +8,6 @@ const ExamEditor = dynamic(() =>
 );
 const Scanner = dynamic(() => import("./scanner").then((m) => m.Scanner));
 const Results = dynamic(() => import("./results").then((m) => m.Results));
-const SettingsPanel = dynamic(() =>
-  import("./settings").then((m) => m.SettingsPanel),
-);
 const AdminPanel = dynamic(() =>
   import("./admin-panel").then((m) => m.AdminPanel),
 );
@@ -25,18 +22,14 @@ export function WorkspaceModule({ module }: { module: string }) {
     case "preguntas":
       return <QuestionBank />;
     case "alumnos":
-    case "docentes":
-      return <Records key={module} module={module} />;
+      return <Records module={module} />;
     case "examenes":
       return <ExamEditor />;
     case "escaner":
       return <Scanner />;
     case "resultados":
     case "correccion":
-    case "reportes":
       return <Results key={module} mode={module} />;
-    case "configuracion":
-      return <SettingsPanel />;
     default:
       return null;
   }

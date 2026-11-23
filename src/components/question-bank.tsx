@@ -1,4 +1,5 @@
 "use client";
+import { useTabState } from "./use-tab-state";
 import { useRef, useState } from "react";
 import {
   Heading,
@@ -21,9 +22,9 @@ const questionTypeLabels: Record<Question["type"], string> = {
 };
 export function QuestionBank() {
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
-  const [search, setSearch] = useState(""),
-    [page, setPage] = useState(0),
-    [editing, setEditing] = useState<Question | null>(null),
+  const [search, setSearch] = useTabState("bank-search", ""),
+    [page, setPage] = useTabState("bank-page", 0),
+    [editing, setEditing] = useTabState<Question | null>("bank-question", null),
     [questionToDelete, setQuestionToDelete] = useState<Question | null>(null),
     [deleting, setDeleting] = useState(false),
     [message, setMessage] = useState("");
@@ -32,7 +33,16 @@ export function QuestionBank() {
     id: string;
     prompt: string;
     payload: Question;
-  }>("questions", "id,prompt,payload", search, "prompt", page, "prompt", undefined, pageSize);
+  }>(
+    "questions",
+    "id,prompt,payload",
+    search,
+    "prompt",
+    page,
+    "prompt",
+    undefined,
+    pageSize,
+  );
   async function persist(q: Question) {
     const { db, user } = await requireUser();
     const { error } = await db.from("questions").upsert({
@@ -178,7 +188,12 @@ export function QuestionBank() {
             </table>
           </div>
         )}
-        <Pager page={page} count={count} setPage={setPage} pageSize={pageSize} />
+        <Pager
+          page={page}
+          count={count}
+          setPage={setPage}
+          pageSize={pageSize}
+        />
       </section>
       <DeleteConfirmation
         dialogRef={deleteDialogRef}
@@ -186,7 +201,9 @@ export function QuestionBank() {
         description="La pregunta se quitará del banco. Las copias guardadas en evaluaciones y versiones se conservarán."
         onConfirm={() => void deleteQuestion()}
       >
-        <p><strong>{questionToDelete?.prompt}</strong></p>
+        <p>
+          <strong>{questionToDelete?.prompt}</strong>
+        </p>
       </DeleteConfirmation>
     </>
   );

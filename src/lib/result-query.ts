@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 export const resultColumns =
-  "owner_id,id,version_id,student_id,automatic_score,manual_score,maximum_score,grade,pending,updated_at,students!inner(first_names,last_names,grade,section),versions!inner(label,exam_id,exams!inner(title,area,bimester))";
+  "owner_id,id,version_id,student_id,automatic_score,manual_score,maximum_score,grade,pending,updated_at,students!inner(first_names,last_names,level,grade,section),versions!inner(label,exam_id,scale_maximum,exams!inner(title,area,bimester))";
 export interface Filters {
   owner?: string;
   area: string;
@@ -38,16 +38,19 @@ export interface ResultRow {
   students: {
     first_names: string;
     last_names: string;
+    level?: string;
     grade: string;
     section: string;
   };
   versions: {
     label: string;
     exam_id: string;
+    scale_maximum: number;
     exams: { title: string; area: string; bimester: string };
   };
 }
-export function resultQuery(db: SupabaseClient, f: Filters) {
+export function resultQuery(db: SupabaseClient, f: Filters, countRows = true) {
+  const count = countRows ? ("exact" as const) : undefined;
   const source =
     f.from || f.until
       ? db
@@ -55,13 +58,16 @@ export function resultQuery(db: SupabaseClient, f: Filters) {
             "results_by_dates",
             {
               p_from: f.from ? `${f.from}T00:00:00-05:00` : null,
-              p_until: f.until ? `${f.until}T23:59:59.999-05:00` : null,
+              p_until: f.until ? `${f.until}T23:59:59.999999-05:00` : null,
             },
-            { count: "exact" },
+            { count },
           )
           .select(resultColumns)
-      : db.from("results").select(resultColumns, { count: "exact" });
-  let q = source.order("updated_at", { ascending: false });
+      : db.from("results").select(resultColumns, { count });
+  let q = source
+    .order("updated_at", { ascending: false })
+    .order("owner_id")
+    .order("id");
   if (f.owner) q = q.eq("owner_id", f.owner);
   for (const [key, column] of [
     ["area", "versions.exams.area"],

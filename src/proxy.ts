@@ -29,13 +29,19 @@ export async function proxy(request: NextRequest) {
       },
     },
   );
-  const {
-    data: { user },
-  } = await db.auth.getUser();
-  const active = user ? (await db.rpc("account_is_active")).data : false;
-  if (!active) {
+  const [identity, access] = await Promise.all([
+    db.auth.getUser(),
+    db.rpc("account_is_active"),
+  ]);
+  if (
+    identity.error ||
+    !identity.data.user ||
+    access.error ||
+    access.data !== true
+  ) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
+    url.search = "";
     const redirect = NextResponse.redirect(url);
     response.cookies.getAll().forEach((c) => redirect.cookies.set(c));
     redirect.headers.set("Cache-Control", "private, no-store");

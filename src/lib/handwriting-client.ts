@@ -1,53 +1,72 @@
 import type { WrittenText } from "./review-reading";
+import {
+  maxHandwritingLineBytes,
+  maxHandwritingLines,
+} from "./handwriting-limits";
 export interface WrittenCrop {
   questionId: string;
   label: string;
   lines: Blob[];
 }
+async function transcribeBatch(lines: Blob[]) {
+  const body = new FormData();
+  for (const line of lines) {
+    if (line.size > maxHandwritingLineBytes)
+      throw Error("Un recorte de escritura excede el tamaño permitido.");
+    body.append("line", line, "recorte.png");
+  }
+
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch("/api/handwriting", {
+      method: "POST",
+      body,
+      signal: AbortSignal.timeout(115_000),
+    });
+    if (response.status === 429 && attempt < 3) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, 4000 * (attempt + 1) + Math.random() * 1000),
+      );
+      continue;
+    }
+    const payload = await response.json().catch(() => null);
+    if (!response.ok)
+      throw Error(payload?.error ?? "No se pudo leer la escritura.");
+    if (
+      !Array.isArray(payload?.lines) ||
+      payload.lines.length !== lines.length ||
+      !payload.lines.every((line: unknown) => typeof line === "string")
+    )
+      throw Error("El lector devolvió una transcripción incompleta.");
+    return payload.lines as string[];
+  }
+}
+
 export async function recognizeHandwriting(
   crops: WrittenCrop[],
   progress: (text: string) => void,
-) {
-  if (!crops.length) return [];
-  if (crops.every((c) => !c.lines.length))
-    return crops.map((c) => ({
-      questionId: c.questionId,
-      label: c.label,
-      text: "",
-      engine: "TrOCR local",
-      warning:
-        "No se detectó texto legible en el área de respuesta; revisa la imagen.",
-    }));
-  return new Promise<WrittenText[]>((resolve, reject) => {
-    const worker = new Worker(
-      new URL("../workers/handwriting.worker.ts", import.meta.url),
-      { type: "module" },
+): Promise<WrittenText[]> {
+  const source = crops.flatMap((crop) => crop.lines);
+  const lines: string[] = [];
+  for (let offset = 0; offset < source.length; offset += maxHandwritingLines) {
+    progress("Leyendo respuestas manuscritas en el servidor…");
+    lines.push(
+      ...(await transcribeBatch(
+        source.slice(offset, offset + maxHandwritingLines),
+      )),
     );
-    const timer = setTimeout(() => {
-      worker.terminate();
-      reject(
-        Error(
-          "El lector local tardó demasiado. La respuesta queda pendiente para revisión.",
-        ),
-      );
-    }, 300000);
-    const finish = () => {
-      clearTimeout(timer);
-      worker.terminate();
+  }
+  let offset = 0;
+  return crops.map((crop) => {
+    const text = lines.slice(offset, offset + crop.lines.length).join("\n");
+    offset += crop.lines.length;
+    return {
+      questionId: crop.questionId,
+      label: crop.label,
+      text,
+      engine: "TrOCR Base",
+      warning: text.trim()
+        ? undefined
+        : "No se reconoció texto legible. Revisa la respuesta.",
     };
-    worker.onmessage = (e) => {
-      if (e.data.progress) {
-        progress(e.data.progress);
-        return;
-      }
-      finish();
-      if (e.data.ok) resolve(e.data.answers);
-      else reject(Error(e.data.error));
-    };
-    worker.onerror = (e) => {
-      finish();
-      reject(Error(e.message || "No se pudo iniciar el lector local."));
-    };
-    worker.postMessage({ crops });
   });
 }

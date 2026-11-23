@@ -1,43 +1,202 @@
 import { useState } from "react";
+import { useTabState } from "./use-tab-state";
 import type { Item, Question } from "@/lib/domain";
 import {
   itemReading,
   optionLabel,
   readingLabels,
-  type ReadingScan,
   type WrittenText,
 } from "@/lib/review-reading";
+
 export interface ManualReview {
   score: number;
   rubric: { text?: string; transcription?: string; selected?: string };
 }
-export function AnswerReview({
+
+type Reading = ReturnType<typeof itemReading>;
+type SaveReview = (
+  event: React.FormEvent<HTMLFormElement>,
+  item: Item,
+) => Promise<boolean>;
+
+function AnswerEditor({
+  draftScope,
   item,
   question,
-  scans,
+  reading,
   existing,
   transcript,
-  evidenceId,
   busy,
   onSave,
+  onClose,
 }: {
+  draftScope: string;
   item: Item;
   question?: Question;
-  scans: ReadingScan[];
+  reading: Reading;
   existing?: ManualReview;
   transcript?: WrittenText;
-  evidenceId?: string;
   busy: boolean;
-  onSave: (e: React.FormEvent<HTMLFormElement>, item: Item) => void;
+  onSave: SaveReview;
+  onClose: () => void;
 }) {
-  const reading = itemReading(item, scans);
-  const [score, setScore] = useState(
+  const key = `review:${draftScope}:${item.questionId}`;
+  const [score, setScore, clearScore] = useTabState(
+    key + ":score",
     String(existing?.score ?? reading.score ?? ""),
   );
-  const [selected, setSelected] = useState(existing?.rubric.selected ?? "");
-  const confirmed = existing?.rubric.selected;
-  const reviewedText = existing?.rubric.transcription;
-  const [main, sub] = item.label.split(".");
+  const [selected, setSelected, clearSelected] = useTabState(
+    key + ":selected",
+    existing?.rubric.selected ?? "",
+  );
+  const [rubric, setRubric, clearRubric] = useTabState(
+    key + ":rubric",
+    existing?.rubric.text ?? "",
+  );
+  const [written, setWritten, clearWritten] = useTabState(
+    key + ":written",
+    existing?.rubric.transcription ?? transcript?.text ?? "",
+  );
+  function choose(value: string) {
+    setSelected(value);
+    if (value !== "")
+      setScore(
+        value !== "blank" && Number(value) === item.correctOptionIndex
+          ? String(item.score)
+          : "0",
+      );
+  }
+
+  return (
+    <form
+      className="answer-editor"
+      onSubmit={async (event) => {
+        if (!(await onSave(event, item))) return;
+        clearScore();
+        clearSelected();
+        clearRubric();
+        clearWritten();
+        onClose();
+      }}
+    >
+      <div className="answer-edit-fields">
+        {item.type === "openResponse" ? (
+          <label>
+            Transcripción revisada
+            <textarea
+              name="transcription"
+              rows={2}
+              value={written}
+              onChange={(event) => setWritten(event.target.value)}
+            />
+          </label>
+        ) : (
+          <label>
+            Respuesta comprobada
+            <select
+              name="selected"
+              value={selected}
+              onChange={(event) => choose(event.target.value)}
+            >
+              <option value="">Asignar solo puntaje</option>
+              {Array.from({ length: item.optionCount }, (_, index) => (
+                <option key={String(index)} value={index}>
+                  {optionLabel(item, index, question)}
+                </option>
+              ))}
+              <option value="blank">Sin respuesta</option>
+            </select>
+          </label>
+        )}
+        <label>
+          Puntaje / {item.score}
+          <input
+            name="score"
+            type="number"
+            min={0}
+            max={item.score}
+            step="any"
+            required
+            value={score}
+            onChange={(event) => setScore(event.target.value)}
+          />
+        </label>
+      </div>
+      <details className="answer-observation" open={rubric ? true : undefined}>
+        <summary>Observación</summary>
+        <label>
+          Motivo u observación
+          <input
+            name="rubric"
+            value={rubric}
+            onChange={(event) => setRubric(event.target.value)}
+          />
+        </label>
+      </details>
+      <div className="answer-editor-actions">
+        {reading.answer?.status === "answered" &&
+          reading.answer.selected != null && (
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => choose(String(reading.answer!.selected))}
+            >
+              Usar detectada
+            </button>
+          )}
+        <button
+          type="button"
+          className="text-button"
+          disabled={busy}
+          onClick={() => setScore(String(item.score))}
+        >
+          Puntaje completo
+        </button>
+        <button
+          type="button"
+          className="text-button"
+          disabled={busy}
+          onClick={() => setScore("0")}
+        >
+          Cero
+        </button>
+        <button type="submit" disabled={busy}>
+          {busy ? "Guardando…" : "Guardar corrección"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function AnswerReview({
+  draftScope,
+  item,
+  question,
+  reading,
+  existing,
+  transcript,
+  editing,
+  canEdit,
+  busy,
+  onEdit,
+  onSave,
+  onClose,
+}: {
+  draftScope: string;
+  item: Item;
+  question?: Question;
+  reading: Reading;
+  existing?: ManualReview;
+  transcript?: WrittenText;
+  editing: boolean;
+  canEdit: boolean;
+  busy: boolean;
+  onEdit: () => void;
+  onSave: SaveReview;
+  onClose: () => void;
+}) {
+  const [details, setDetails] = useState(false);
   const subIndex = Number(item.questionId.split("#")[1]);
   const detail =
     item.type === "trueFalse"
@@ -45,200 +204,133 @@ export function AnswerReview({
       : item.type === "matching"
         ? question?.leftColumn[subIndex]
         : undefined;
+  const type = {
+    multipleChoice: "Alternativas",
+    trueFalse: "Verdadero o falso",
+    matching: "Relacionar",
+    openResponse: "Respuesta abierta",
+  }[item.type];
+  const state = existing
+    ? "Revisada"
+    : reading.state === "missing"
+      ? "Falta hoja"
+      : reading.pending
+        ? "Por revisar"
+        : reading.answer?.status === "answered" &&
+            reading.answer.selected != null &&
+            reading.answer.selected === item.correctOptionIndex
+          ? "Correcta"
+          : "Incorrecta";
+  const detected =
+    reading.state === "missing"
+      ? "—"
+      : reading.state === "conflict"
+        ? "En conflicto"
+        : item.type === "openResponse"
+          ? transcript?.text
+            ? "Transcrita"
+            : "Manuscrita"
+          : reading.answer?.status === "answered"
+            ? optionLabel(item, reading.answer.selected, question)
+            : (readingLabels[reading.state] ?? "Sin lectura");
+  const correct =
+    item.type === "openResponse"
+      ? question?.referenceAnswer || "—"
+      : optionLabel(item, item.correctOptionIndex, question);
+  const score = existing?.score ?? reading.score;
+  const text =
+    existing?.rubric.transcription || transcript?.text || transcript?.warning;
+
   return (
     <article
       className="answer-review"
+      id={`corregir-${item.questionId}`}
       aria-label={`Revisar pregunta ${item.label}`}
     >
-      <div className="section-title">
+      <div className="answer-row-head">
         <h4>
-          Pregunta {main}
-          {sub
-            ? ` · ${item.type === "matching" ? "Relación" : "Enunciado"} ${sub}`
-            : ""}
+          Pregunta {item.label} <small>{type}</small>
         </h4>
-        <span
-          className={`badge ${existing ? "success" : reading.pending ? "warning" : ""}`}
-        >
-          {existing ? "Confirmado por docente" : readingLabels[reading.state]}
+        <span className="review-state" data-state={state}>
+          {state}
         </span>
       </div>
-      <p>
-        <strong>{question?.prompt}</strong>
-      </p>
-      {detail && <p>{detail}</p>}
-      {evidenceId && (
-        <a
-          className="evidence-link"
-          href={`#${evidenceId}`}
-          onClick={() => {
-            const sheet = document.getElementById(evidenceId);
-            if (sheet instanceof HTMLDetailsElement) sheet.open = true;
-          }}
-        >
-          Ver evidencia de la hoja {item.page}
-        </a>
-      )}
       <div className="answer-comparison">
         <div>
-          <small>Respuesta detectada · Hoja {item.page}</small>
-          <strong>
-            {item.type === "openResponse"
-              ? "Texto escrito (requiere revisión)"
-              : reading.state === "conflict"
-                ? "Capturas en conflicto"
-                : reading.answer?.status === "answered"
-                  ? optionLabel(item, reading.answer.selected, question)
-                  : readingLabels[reading.state]}
-          </strong>
+          <small>Detectada</small>
+          <strong title={detected}>{detected}</strong>
         </div>
         <div>
           <small>
-            {item.type === "openResponse"
-              ? "Respuesta de referencia"
-              : "Respuesta correcta"}
+            {item.type === "openResponse" ? "Referencia" : "Correcta"}
           </small>
-          <strong>
-            {item.type === "openResponse"
-              ? question?.referenceAnswer || "Sin referencia"
-              : optionLabel(item, item.correctOptionIndex, question)}
-          </strong>
+          <strong title={correct}>{correct}</strong>
         </div>
         <div>
-          <small>Puntaje automático</small>
+          <small>Puntaje{existing ? " docente" : ""}</small>
           <strong>
-            {reading.score ?? "Pendiente"} / {item.score}
+            {score ?? "—"} / {item.score}
           </strong>
         </div>
       </div>
-      {existing && (
-        <p>
-          <strong>
-            Puntaje docente {existing.score} / {item.score}
-          </strong>
-          {confirmed &&
-            ` · ${confirmed === "blank" ? "Sin respuesta" : optionLabel(item, Number(confirmed), question)}`}
-          {existing.rubric.text && <> · {existing.rubric.text}</>}
-        </p>
-      )}
-      {item.type === "openResponse" && (
-        <div className="notice">
-          <strong>
-            {reviewedText
-              ? "Transcripción revisada"
-              : "Texto propuesto por el lector"}
-          </strong>
-          <p className="written-text">
-            {reviewedText ||
-              transcript?.text ||
-              transcript?.warning ||
-              "Sin transcripción. Puedes leer el manuscrito desde la hoja del alumno."}
+      <div className="answer-row-actions">
+        <button
+          type="button"
+          className="text-button"
+          aria-expanded={details}
+          onClick={() => setDetails(!details)}
+        >
+          {details ? "Ocultar detalle" : "Ver detalle"}
+        </button>
+        {canEdit && (
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            aria-expanded={editing}
+            onClick={editing ? onClose : onEdit}
+          >
+            {editing ? "Cerrar edición" : "Corregir"}
+          </button>
+        )}
+      </div>
+      {details && (
+        <div className="answer-detail">
+          {question?.prompt && <p>{question.prompt}</p>}
+          {detail && <p>{detail}</p>}
+          <p>
+            <strong>Detectada:</strong> {detected}
           </p>
-          <small>
-            Compara el texto con la imagen. La transcripción no asigna puntaje
-            automáticamente.
-          </small>
+          <p>
+            <strong>
+              {item.type === "openResponse" ? "Referencia:" : "Correcta:"}
+            </strong>{" "}
+            {correct}
+          </p>
+          {item.type === "openResponse" && text && (
+            <p className="written-text">{text}</p>
+          )}
+          {existing && (
+            <p>
+              Puntaje docente {existing.score} / {item.score}
+            </p>
+          )}
+          {existing?.rubric.text && <p>{existing.rubric.text}</p>}
         </div>
       )}
-      {reading.pending && !existing && (
-        <p className="notice">
-          {reading.state === "missing"
-            ? `Carga la hoja ${item.page} o revisa la evidencia antes de confirmar.`
-            : reading.state === "conflict"
-              ? "Elige la captura correcta en las hojas del alumno antes de continuar."
-              : "Revisa la imagen y confirma la respuesta o el puntaje. Esta lectura no cuenta como nota definitiva."}
-        </p>
+      {editing && canEdit && (
+        <AnswerEditor
+          draftScope={draftScope}
+          item={item}
+          question={question}
+          reading={reading}
+          existing={existing}
+          transcript={transcript}
+          busy={busy}
+          onSave={onSave}
+          onClose={onClose}
+        />
       )}
-      <details className="grade-editor">
-        <summary>
-          {existing
-            ? "Rectificar revisión docente"
-            : reading.pending
-              ? "Revisar y confirmar puntaje"
-              : "Rectificar respuesta o puntaje"}
-        </summary>
-        <form onSubmit={(e) => onSave(e, item)}>
-          {item.type !== "openResponse" && (
-            <label>
-              Respuesta confirmada al revisar la imagen
-              <select
-                name="selected"
-                value={selected}
-                onChange={(e) => {
-                  setSelected(e.target.value);
-                  if (e.target.value !== "")
-                    setScore(
-                      Number(e.target.value) === item.correctOptionIndex
-                        ? String(item.score)
-                        : "0",
-                    );
-                }}
-              >
-                <option value="">Asignar puntaje manualmente</option>
-                {Array.from({ length: item.optionCount }, (_, i) => (
-                  <option key={i} value={i}>
-                    {optionLabel(item, i, question)}
-                  </option>
-                ))}
-                <option value="blank">Sin respuesta</option>
-              </select>
-            </label>
-          )}
-          {item.type === "openResponse" && (
-            <label>
-              Transcripción revisada
-              <textarea
-                name="transcription"
-                rows={4}
-                defaultValue={
-                  existing?.rubric.transcription ?? transcript?.text ?? ""
-                }
-              />
-            </label>
-          )}
-          <div className="form-grid">
-            <label>
-              Puntaje a guardar (0 a {item.score})
-              <input
-                name="score"
-                type="number"
-                min={0}
-                max={item.score}
-                step="any"
-                required
-                value={score}
-                onChange={(e) => setScore(e.target.value)}
-              />
-            </label>
-            <label>
-              Motivo u observación
-              <input name="rubric" defaultValue={existing?.rubric.text} />
-            </label>
-          </div>
-          <div className="actions">
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => setScore(String(item.score))}
-            >
-              Puntaje completo: {item.score}
-            </button>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => setScore("0")}
-            >
-              Sin puntaje: 0
-            </button>
-            <button disabled={busy}>
-              {busy ? "Guardando…" : "Guardar revisión y recalcular nota"}
-            </button>
-          </div>
-          <small>
-            La revisión docente se conserva si vuelves a procesar la imagen.
-          </small>
-        </form>
-      </details>
     </article>
   );
 }

@@ -1,4 +1,5 @@
 "use client";
+import { useTabState } from "./use-tab-state";
 import { useEffect, useRef, useState } from "react";
 import { Heading, Empty, Pager, useRows, errorText } from "./common";
 import { CatalogInput, AssetSelect, useCatalog } from "./catalog";
@@ -17,26 +18,39 @@ import {
 } from "@/lib/domain";
 import { browserClient } from "@/lib/supabase/client";
 const pageSize = 10;
+type VersionListEntry = Pick<
+  Version,
+  "id" | "exam_id" | "label" | "page_count"
+> & {
+  automatic_revision: number | null;
+  exams: { revision: number };
+};
 export function ExamEditor() {
   const { id: ownerId } = useWorkspace(),
     catalog = useCatalog();
-  const [search, setSearch] = useState(""),
-    [page, setPage] = useState(0),
-    [editing, setEditing] = useState<Exam | null>(null),
-    [dirty, setDirty] = useState(false),
+  const [search, setSearch] = useTabState("exam-search", ""),
+    [page, setPage] = useTabState("exam-page", 0),
+    [editing, setEditing] = useTabState<Exam | null>("exam", null),
+    [dirty, setDirty] = useTabState("exam-dirty", false),
     [savedAt, setSavedAt] = useState(""),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false),
-    [question, setQuestion] = useState<Question | null>(null),
-    [bankIds, setBankIds] = useState<string[]>([]),
+    [question, setQuestion] = useTabState<Question | null>(
+      "exam-question",
+      null,
+    ),
+    [bankIds, setBankIds] = useTabState<string[]>("exam-bank", []),
     [query, setQuery] = useState(""),
     [bankPage, setBankPage] = useState(0),
     [active, setActive] = useState<Exam | null>(null),
     [examToArchive, setExamToArchive] = useState<Exam | null>(null),
-    [versions, setVersions] = useState<Version[]>([]),
+    [versions, setVersions] = useState<VersionListEntry[]>([]),
+    [loadingDocuments, setLoadingDocuments] = useState(false),
     [versionPage, setVersionPage] = useState(0),
     [versionCount, setVersionCount] = useState(0),
-    [versionToRemove, setVersionToRemove] = useState<Version | null>(null),
+    [versionToRemove, setVersionToRemove] = useState<VersionListEntry | null>(
+      null,
+    ),
     [preview, setPreview] = useState("");
   const defaults = useRef<Record<string, unknown>>(defaultExamSettings());
   const archiveDialogRef = useRef<HTMLDialogElement>(null);
@@ -82,11 +96,11 @@ export function ExamEditor() {
       });
   }, [ownerId]);
   useEffect(() => {
-    if (!dirty) return;
+    if (!editing || !dirty) return;
     const handler = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
-  }, [dirty]);
+  }, [editing, dirty]);
   useEffect(
     () => () => {
       if (preview) URL.revokeObjectURL(preview);
@@ -124,6 +138,14 @@ export function ExamEditor() {
     setDirty(true);
   }
   function start() {
+    if (
+      (dirty || question) &&
+      !window.confirm(
+        "Hay cambios sin guardar. ¿Descartar el borrador y crear otra evaluación?",
+      )
+    )
+      return;
+    setQuestion(null);
     setEditing({
       id: crypto.randomUUID(),
       owner_id: ownerId,
@@ -146,7 +168,7 @@ export function ExamEditor() {
   async function edit(exam: Exam) {
     if (
       busy ||
-      (dirty &&
+      ((dirty || question) &&
         !window.confirm("Hay cambios sin guardar. ¿Abrir otra evaluación?"))
     )
       return;
@@ -181,6 +203,7 @@ export function ExamEditor() {
         },
       });
       setBankIds([]);
+      setQuestion(null);
       setDirty(false);
       setSavedAt("Guardado en la base de datos");
     } catch (e) {
@@ -250,30 +273,48 @@ export function ExamEditor() {
     }
     setBusy(true);
     setMessage("");
+    setLoadingDocuments(true);
+    setVersions([]);
+    setVersionCount(0);
+    setVersionPage(0);
+    setActive(exam);
     try {
-      await requestVersion({ examId: exam.id, automatic: true });
-      await loadVersions(exam.id, 0);
-      setActive({ ...exam });
+      const existing = await loadVersions(exam.id, 0);
+      if (
+        !existing.some(
+          (version) => version.automatic_revision === version.exams?.revision,
+        )
+      ) {
+        await requestVersion({ examId: exam.id, automatic: true });
+        await loadVersions(exam.id, 0);
+      }
     } catch (error) {
       setMessage(errorText(error));
     } finally {
+      setLoadingDocuments(false);
       setBusy(false);
     }
   }
   async function loadVersions(examId: string, nextPage: number) {
     const { data, error, count } = await browserClient()
       .from("versions")
-      .select("id,exam_id,label,page_count,created_at", { count: "exact" })
+      .select(
+        "id,exam_id,label,page_count,automatic_revision,exams!inner(revision)",
+        { count: "exact" },
+      )
       .eq("owner_id", ownerId)
       .eq("exam_id", examId)
       .is("archived_at", null)
+      .is("exams.archived_at", null)
       .order("created_at", { ascending: false })
       .order("id")
       .range(nextPage * pageSize, (nextPage + 1) * pageSize - 1);
     if (error) throw error;
-    setVersions(data as unknown as Version[]);
+    const list = data as unknown as VersionListEntry[];
+    setVersions(list);
     setVersionPage(nextPage);
     setVersionCount(count ?? 0);
+    return list;
   }
   async function changeVersionPage(nextPage: number) {
     if (!active || busy) return;
@@ -286,9 +327,10 @@ export function ExamEditor() {
       setBusy(false);
     }
   }
-  async function requestVersion(
-    input: { examId: string; automatic?: boolean },
-  ) {
+  async function requestVersion(input: {
+    examId: string;
+    automatic?: boolean;
+  }) {
     const response = await fetch("/api/versions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -309,6 +351,7 @@ export function ExamEditor() {
       if (error) throw error;
       if (active?.id === exam.id) setActive(null);
       if (editing?.id === exam.id) {
+        setQuestion(null);
         setEditing(null);
         setDirty(false);
       }
@@ -347,11 +390,15 @@ export function ExamEditor() {
         p_version: versionToRemove.id,
       });
       if (error) throw error;
-      setVersions((current) => current.filter((v) => v.id !== versionToRemove.id));
+      setVersions((current) =>
+        current.filter((v) => v.id !== versionToRemove.id),
+      );
       setVersionCount((count) => Math.max(0, count - 1));
       await loadVersions(
         versionToRemove.exam_id,
-        versionPage > 0 && versions.length === 1 ? versionPage - 1 : versionPage,
+        versionPage > 0 && versions.length === 1
+          ? versionPage - 1
+          : versionPage,
       );
       setMessage(
         data === "archived"
@@ -386,16 +433,7 @@ export function ExamEditor() {
         title="Evaluaciones"
         description="Crea preguntas aquí, guarda tus opciones y conserva el formato institucional."
       >
-        <button
-          disabled={busy}
-          onClick={() => {
-            if (
-              !dirty ||
-              window.confirm("Hay cambios sin guardar. ¿Crear otra evaluación?")
-            )
-              start();
-          }}
-        >
+        <button disabled={busy} onClick={start}>
           + Nueva evaluación
         </button>
       </Heading>
@@ -484,12 +522,15 @@ export function ExamEditor() {
                 disabled={busy}
                 onClick={() => {
                   if (
-                    !dirty ||
+                    (!dirty && !question) ||
                     window.confirm(
                       "Hay cambios sin guardar. ¿Cerrar el editor?",
                     )
-                  )
+                  ) {
+                    setQuestion(null);
                     setEditing(null);
+                    setDirty(false);
+                  }
                 }}
               >
                 Cerrar editor
@@ -711,6 +752,52 @@ export function ExamEditor() {
                 + Crear pregunta aquí
               </button>
             </div>
+            <details className="card exam-bank">
+              <summary>Agregar preguntas de mi banco</summary>
+              <input
+                placeholder="Buscar en el banco…"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setBankPage(0);
+                }}
+              />
+              {bank.rows
+                .filter((r) => !r.payload.archived)
+                .map((r) => (
+                  <div className="version-row" key={r.id}>
+                    <span>
+                      {r.prompt}
+                      <small>
+                        {r.payload.area} · {r.payload.topic}
+                      </small>
+                    </span>
+                    <button
+                      className="secondary"
+                      disabled={
+                        questions.some((q) => q.id === r.id) ||
+                        questions.length >= 250
+                      }
+                      onClick={() =>
+                        updateQuestions([
+                          ...questions,
+                          structuredClone(r.payload),
+                        ])
+                      }
+                    >
+                      {questions.some((q) => q.id === r.id)
+                        ? "Agregada"
+                        : "Agregar"}
+                    </button>
+                  </div>
+                ))}
+              <Pager
+                page={bankPage}
+                count={bank.count}
+                setPage={setBankPage}
+                pageSize={pageSize}
+              />
+            </details>
             <p className="muted">
               Las preguntas se guardan con la evaluación. Marca «Guardar también
               en el banco» solo para las que quieras reutilizar allí.
@@ -778,96 +865,6 @@ export function ExamEditor() {
                 </div>
               </article>
             ))}
-            <details className="card">
-              <summary>Agregar preguntas de mi banco</summary>
-              <input
-                placeholder="Buscar en el banco…"
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setBankPage(0);
-                }}
-              />
-              {bank.rows
-                .filter((r) => !r.payload.archived)
-                .map((r) => (
-                  <div className="version-row" key={r.id}>
-                    <span>
-                      {r.prompt}
-                      <small>
-                        {r.payload.area} · {r.payload.topic}
-                      </small>
-                    </span>
-                    <button
-                      className="secondary"
-                      disabled={
-                        questions.some((q) => q.id === r.id) ||
-                        questions.length >= 250
-                      }
-                      onClick={() =>
-                        updateQuestions([
-                          ...questions,
-                          structuredClone(r.payload),
-                        ])
-                      }
-                    >
-                      {questions.some((q) => q.id === r.id)
-                        ? "Agregada"
-                        : "Agregar"}
-                    </button>
-                  </div>
-                ))}
-              <Pager page={bankPage} count={bank.count} setPage={setBankPage} pageSize={pageSize} />
-              <div className="inline-form">
-                <label>
-                  Cantidad para selección automática
-                  <input
-                    id="automatic-count"
-                    type="number"
-                    min={1}
-                    max={250}
-                    defaultValue={10}
-                  />
-                </label>
-                <button
-                  className="secondary"
-                  onClick={async () => {
-                    try {
-                      const n = Number(
-                        (
-                          document.getElementById(
-                            "automatic-count",
-                          ) as HTMLInputElement
-                        ).value,
-                      );
-                      const db = browserClient(),
-                        { data, error } = await db.rpc("select_question_ids", {
-                          p_count: n,
-                          p_area: editing.area,
-                          p_topic: "",
-                        });
-                      if (error) throw error;
-                      const { data: rows, error: qe } = await db
-                        .from("questions")
-                        .select("id,payload")
-                        .eq("owner_id", ownerId)
-                        .in("id", data);
-                      if (qe) throw qe;
-                      updateQuestions(
-                        data.map(
-                          (id: string) =>
-                            rows.find((q) => q.id === id)!.payload,
-                        ),
-                      );
-                    } catch (e) {
-                      setMessage(errorText(e));
-                    }
-                  }}
-                >
-                  Reemplazar con selección 30/50/20
-                </button>
-              </div>
-            </details>
           </fieldset>
           <button disabled={busy} onClick={save}>
             Guardar evaluación y preguntas
@@ -890,7 +887,12 @@ export function ExamEditor() {
           >
             Crear una versión adicional
           </button>
-          {!versions.length && <p>No hay versiones disponibles.</p>}
+          {loadingDocuments && !versions.length && (
+            <p role="status">Preparando la hoja OMR y los PDF…</p>
+          )}
+          {!loadingDocuments && !versions.length && (
+            <p>No hay versiones disponibles.</p>
+          )}
           {versions.map((v) => (
             <div className="version-row" key={v.id}>
               <strong>{v.label}</strong>
@@ -1021,7 +1023,12 @@ export function ExamEditor() {
             </table>
           </div>
         )}
-        <Pager page={page} count={count} setPage={setPage} pageSize={pageSize} />
+        <Pager
+          page={page}
+          count={count}
+          setPage={setPage}
+          pageSize={pageSize}
+        />
       </section>
       <DeleteConfirmation
         dialogRef={archiveDialogRef}
@@ -1031,7 +1038,9 @@ export function ExamEditor() {
         confirmLabel="Eliminar de la lista"
       >
         {examToArchive && (
-          <p><strong>{examToArchive.title}</strong></p>
+          <p>
+            <strong>{examToArchive.title}</strong>
+          </p>
         )}
       </DeleteConfirmation>
       <DeleteConfirmation
@@ -1041,7 +1050,11 @@ export function ExamEditor() {
         confirmLabel="Eliminar versión"
         onConfirm={() => void removeVersion()}
       >
-        <p><strong>{active?.title} · {versionToRemove?.label}</strong></p>
+        <p>
+          <strong>
+            {active?.title} · {versionToRemove?.label}
+          </strong>
+        </p>
       </DeleteConfirmation>
     </>
   );

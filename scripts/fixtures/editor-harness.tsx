@@ -10,8 +10,9 @@ import { browserClient } from "../../src/lib/supabase/client";
 Object.assign(window, { __parseStudentFile: parseStudentFile });
 const scanner = window.location.pathname === "/scanner";
 const review = window.location.pathname === "/review";
+const results = window.location.pathname === "/results";
 async function mount() {
-  if (scanner || review) {
+  if (scanner || review || results) {
     // Local transport fixture only. The production entry never imports this file.
     const payload = btoa(
       JSON.stringify({
@@ -39,6 +40,8 @@ async function mount() {
             <Scanner />
           ) : review ? (
             <Results mode="correccion" />
+          ) : results ? (
+            <Results mode="resultados" />
           ) : (
             <ExamEditor />
           )}

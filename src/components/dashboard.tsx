@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { AcademicChart, ReviewCoverage } from "./academic-chart";
 import Link from "next/link";
 import {
   ArrowUpRight,
@@ -26,8 +27,8 @@ type Summary = {
 export function Dashboard() {
   const { id: ownerId } = useWorkspace();
   const [stats, setStats] = useState<Summary | null>(null),
-    [students, setStudents] = useState(0),
-    [exams, setExams] = useState(0),
+    [students, setStudents] = useState<number | null>(null),
+    [exams, setExams] = useState<number | null>(null),
     [recent, setRecent] = useState<
       {
         id: string;
@@ -76,48 +77,19 @@ export function Dashboard() {
   return (
     <>
       <Heading
-        eyebrow="TU PANORAMA ACADÉMICO"
-        title="Cada evaluación cuenta."
-        description="Una mirada clara al progreso de tus alumnos."
+        eyebrow="SEGUIMIENTO ACADÉMICO"
+        title="Resumen académico"
+        description="Evaluaciones, resultados confirmados y trabajo pendiente."
       >
         <Link className="button" href="/sistema/examenes">
           + Crear evaluación
         </Link>
       </Heading>
       {error && <div className="notice">{error}</div>}
-      <section className="welcome-banner">
-        <div>
-          <span className="eyebrow">ENSEÑAR. EVALUAR. ACOMPAÑAR.</span>
-          <h2>
-            Convierte respuestas
-            <br />
-            en próximos pasos.
-          </h2>
-          <p>Todo el ciclo de evaluación en un mismo espacio.</p>
-          <Link href="/sistema/escaner" className="button light">
-            Abrir escáner <ArrowUpRight size={17} />
-          </Link>
-        </div>
-        <div className="sheet-illustration" aria-hidden="true">
-          <div className="illustration-title">CRAMER EVAL</div>
-          <div className="illustration-lines" />
-          {[0, 1, 2, 3].map((i) => (
-            <div className="bubble-row" key={i}>
-              <span>{i + 1}.</span>
-              {[0, 1, 2, 3].map((j) => (
-                <i className={i === j ? "filled" : ""} key={j} />
-              ))}
-            </div>
-          ))}
-          <div className="floating-check">
-            <CheckCheck size={28} /> Progreso que se ve
-          </div>
-        </div>
-      </section>
       <section className="stat-grid">
         {[
-          [FileText, "Evaluaciones", exams, "Listas para seguir creciendo"],
-          [Users, "Alumnos", students, "Tu comunidad académica"],
+          [FileText, "Evaluaciones", exams ?? "—", "Evaluaciones activas"],
+          [Users, "Alumnos", students ?? "—", "Alumnos registrados"],
           [
             CheckCheck,
             "Promedio confirmado",
@@ -144,6 +116,40 @@ export function Dashboard() {
           );
         })}
       </section>
+      <div className="dashboard-grid analytics-grid">
+        <section className="card">
+          <div className="section-title">
+            <h2>Estado de los resultados</h2>
+            <Link href="/sistema/resultados" className="text-link">
+              Ver reportes ↗
+            </Link>
+          </div>
+          {stats ? (
+            <ReviewCoverage total={stats.total} pending={stats.pending} />
+          ) : (
+            <p className="muted">
+              {error
+                ? "No se pudieron cargar los resultados."
+                : "Cargando resultados…"}
+            </p>
+          )}
+        </section>
+        <section className="card">
+          <h2>Temas con menor logro</h2>
+          <p className="muted">Porcentaje del puntaje revisado por tema.</p>
+          <AcademicChart
+            maximum={100}
+            rows={[...(stats?.topics ?? [])]
+              .sort((a, b) => a.percentage - b.percentage)
+              .slice(0, 5)
+              .map((t) => ({
+                label: t.topic,
+                value: Number(t.percentage),
+                detail: Number(t.percentage).toFixed(1) + " %",
+              }))}
+          />
+        </section>
+      </div>
       <div className="dashboard-grid">
         <section className="card">
           <div className="section-title">
@@ -212,31 +218,6 @@ export function Dashboard() {
           })}
         </section>
       </div>
-      <section className="card">
-        <div className="section-title">
-          <h2>Áreas que necesitan atención</h2>
-          <Link href="/sistema/reportes" className="text-link">
-            Explorar análisis ↗
-          </Link>
-        </div>
-        {!stats?.courses.length ? (
-          <p className="muted">
-            Los indicadores aparecerán cuando haya resultados confirmados.
-          </p>
-        ) : (
-          <div className="metric-grid">
-            {stats.courses.slice(0, 6).map((c) => (
-              <div key={c.area}>
-                <strong>{c.area || "Sin área"}</strong>
-                <p>
-                  {Number(c.average).toFixed(2)}{" "}
-                  <small>promedio · {c.count} resultados</small>
-                </p>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
     </>
   );
 }

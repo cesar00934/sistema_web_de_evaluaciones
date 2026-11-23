@@ -44,9 +44,9 @@ python scripts/convert_hive.py --hive-json migration-output/hive-export.json --s
 npm run migrate -- migration-output/merged/legacy.json
 ```
 
-Si solo dispones de Hive, omite `--sqlite-json`. Se recuperan preguntas del borrador con claves/puntajes, IDs existentes o IDs deterministas cuando faltan, y evaluación borrador si no existe en SQLite. SQLite tiene prioridad cuando ya existe el mismo ID: no sobrescribir versiones emitidas. Se conservan preferencias desconocidas en archivo histórico; los binarios se extraen en `hive-assets`. Copia esos archivos también al directorio de imágenes para cargar logos/fondos. Se importan marco y archivos de decoración disponibles; los presets que solo eran un nombre de recurso Flutter deben seleccionarse de nuevo como imagen en Configuración. Se conserva la preferencia antigua para cotejo; no se afirma equivalencia visual exacta.
+Si solo dispones de Hive, omite `--sqlite-json`. Se recuperan preguntas del borrador con claves/puntajes, IDs existentes o IDs deterministas cuando faltan, y evaluación borrador si no existe en SQLite. SQLite tiene prioridad cuando ya existe el mismo ID: no sobrescribir versiones emitidas. Se conservan preferencias desconocidas en archivo histórico; los binarios se extraen en `hive-assets`. Copia esos archivos también al directorio de imágenes para cargar logos/fondos. Se importan marco y archivos de decoración disponibles; los presets que solo eran un nombre de recurso Flutter deben seleccionarse de nuevo como imagen en el editor de evaluaciones. Se conserva la preferencia antigua para cotejo; no se afirma equivalencia visual exacta.
 
-La aplicación remota importa nombre institucional, nombre de dispositivo, contactos, encabezados y logos disponibles. El resto del archivo histórico puede consultarse en Configuración. Al instalar Dart, evita que las cachés se confundan con datos del proyecto; `.pub-cache` y `.dart_tool` están excluidos.
+La aplicación remota importa nombre institucional, nombre de dispositivo, contactos, encabezados y logos disponibles. El resto de los registros históricos se conserva en la tabla privada `legacy_archive`. Al instalar Dart, evita que las cachés se confundan con datos del proyecto; `.pub-cache` y `.dart_tool` están excluidos.
 
 ## Paquetes `.cramerscan`
 

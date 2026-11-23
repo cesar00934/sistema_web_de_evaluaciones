@@ -1,7 +1,7 @@
 "use client";
 import { PrivateImage } from "./private-image";
-import { useRef, useState } from "react";
-import { DeleteConfirmation } from "./delete-confirmation";
+import { useTabState } from "./use-tab-state";
+import { useState } from "react";
 import {
   Heading,
   Empty,
@@ -21,10 +21,6 @@ type Row = {
   section?: string;
   active?: boolean;
   code?: string;
-  name?: string;
-  email?: string;
-  teacher_id?: string;
-  subarea?: string;
   prompt?: string;
   area?: string;
   topic?: string;
@@ -33,74 +29,29 @@ type Row = {
 };
 const columns = {
   students: "id,code,first_names,last_names,level,grade,section,active",
-  teachers: "id,name,email",
-  courses: "id,name,area,subarea,teacher_id",
   questions: "id,prompt,area,topic,archived,payload",
 };
-export function Records({ module }: { module: string }) {
-  const [tab, setTab] = useState<"teachers" | "courses">("teachers"),
-    [search, setSearch] = useState(""),
-    [page, setPage] = useState(0),
-    [editing, setEditing] = useState<Row | null>(null),
+export function Records({ module }: { module: "alumnos" | "preguntas" }) {
+  const [search, setSearch] = useTabState(module + "-search", ""),
+    [page, setPage] = useTabState(module + "-page", 0),
+    [editing, setEditing] = useTabState<Row | null>(module + "-editing", null),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false),
-    [recordToDelete, setRecordToDelete] = useState<Row | null>(null),
     [preview, setPreview] = useState<{
       students: StudentRow[];
       errors: string[];
     } | null>(null),
     [type, setType] = useState<Question["type"]>("multipleChoice");
-  const deleteDialogRef = useRef<HTMLDialogElement>(null);
-  const table =
-    module === "alumnos"
-      ? "students"
-      : module === "preguntas"
-        ? "questions"
-        : tab;
+  const table = module === "alumnos" ? "students" : "questions";
+  const orderColumn = table === "students" ? "last_names" : "prompt";
   const { rows, count, error, loading, load } = useRows<Row>(
     table,
     columns[table],
     search,
-    table === "students"
-      ? "last_names"
-      : table === "questions"
-        ? "prompt"
-        : "name",
+    orderColumn,
     page,
-    table === "students"
-      ? "last_names"
-      : table === "questions"
-        ? "prompt"
-        : "name",
+    orderColumn,
   );
-  const canDelete = table === "teachers" || table === "courses";
-  async function deleteRecord() {
-    if (!canDelete || !recordToDelete || busy) return;
-    setBusy(true);
-    setMessage("");
-    try {
-      const { db, user } = await requireUser();
-      const { data, error } = await db
-        .from(table)
-        .delete()
-        .eq("owner_id", user.id)
-        .eq("id", recordToDelete.id)
-        .select("id")
-        .maybeSingle();
-      if (error?.code === "23503")
-        throw Error("El docente está vinculado a cursos o evaluaciones. Quita esas asignaciones antes de eliminarlo.");
-      if (error) throw error;
-      if (!data) throw Error("El registro ya no está disponible.");
-      if (editing?.id === recordToDelete.id) setEditing(null);
-      setMessage(table === "teachers" ? "Docente eliminado." : "Curso eliminado.");
-      if (page > 0 && rows.length === 1) setPage(page - 1);
-      else await load();
-    } catch (error) {
-      setMessage(errorText(error));
-    } finally {
-      setBusy(false);
-    }
-  }
   async function save(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget,
@@ -144,17 +95,7 @@ export function Records({ module }: { module: string }) {
           ),
           active: data.get("active") === "on",
         };
-      } else if (table === "teachers")
-        row = { ...row, name: str("name"), email: str("email") };
-      else if (table === "courses")
-        row = {
-          ...row,
-          name: str("name"),
-          area: str("area"),
-          subarea: str("subarea"),
-          teacher_id: str("teacher_id") || null,
-        };
-      else {
+      } else {
         let imagePath = editing?.payload?.imagePath ?? null;
         const image = data.get("image") as File;
         if (image?.size) {
@@ -266,12 +207,7 @@ export function Records({ module }: { module: string }) {
       setBusy(false);
     }
   }
-  const title =
-      table === "students"
-        ? "Alumnos"
-        : table === "questions"
-          ? "Banco de preguntas"
-          : "Docentes y cursos",
+  const title = table === "students" ? "Alumnos" : "Banco de preguntas",
     q = editing?.payload;
   return (
     <>
@@ -280,9 +216,7 @@ export function Records({ module }: { module: string }) {
         description={
           table === "students"
             ? "Tu comunidad educativa, organizada y siempre a mano."
-            : table === "questions"
-              ? "Construye un banco que crece con cada evaluación."
-              : "Organiza las personas y áreas de tus evaluaciones."
+            : "Construye un banco que crece con cada evaluación."
         }
       >
         <button
@@ -291,38 +225,9 @@ export function Records({ module }: { module: string }) {
             setType("multipleChoice");
           }}
         >
-          +{" "}
-          {table === "students"
-            ? "Nuevo alumno"
-            : table === "questions"
-              ? "Nueva pregunta"
-              : "Nuevo registro"}
+          + {table === "students" ? "Nuevo alumno" : "Nueva pregunta"}
         </button>
       </Heading>
-      {module === "docentes" && (
-        <div className="tabs">
-          <button
-            className={tab === "teachers" ? "selected" : ""}
-            onClick={() => {
-              setTab("teachers");
-              setEditing(null);
-              setPage(0);
-            }}
-          >
-            Docentes
-          </button>
-          <button
-            className={tab === "courses" ? "selected" : ""}
-            onClick={() => {
-              setTab("courses");
-              setEditing(null);
-              setPage(0);
-            }}
-          >
-            Cursos
-          </button>
-        </div>
-      )}
       {table === "students" && (
         <div className="import-bar">
           <div>
@@ -413,14 +318,43 @@ export function Records({ module }: { module: string }) {
       {editing && (
         <section className="card editor">
           <div className="section-title">
-            <h2>{editing.id ? "Editar registro" : "Nuevo registro"}</h2>
-            <button className="text-button" onClick={() => setEditing(null)}>
+            <h2>
+              {table === "students"
+                ? editing.id
+                  ? "Editar alumno"
+                  : "Nuevo alumno"
+                : editing.id
+                  ? "Editar registro"
+                  : "Nuevo registro"}
+            </h2>
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => setEditing(null)}
+            >
               Cerrar
             </button>
           </div>
-          <form key={`${table}-${editing.id}`} onSubmit={save}>
+          <form
+            key={`${table}-${editing.id}`}
+            onSubmit={save}
+            onChange={(event) => {
+              if (table !== "students") return;
+              const fields = new FormData(event.currentTarget);
+              setEditing({
+                ...editing,
+                first_names: String(fields.get("first_names") ?? ""),
+                last_names: String(fields.get("last_names") ?? ""),
+                level: String(fields.get("level") ?? ""),
+                grade: String(fields.get("grade") ?? ""),
+                section: String(fields.get("section") ?? ""),
+                active: fields.has("active"),
+              });
+            }}
+          >
             {table === "students" ? (
-              <div className="form-grid">
+              <div className="student-fields">
                 {[
                   ["first_names", "Nombres"],
                   ["last_names", "Apellidos"],
@@ -437,43 +371,6 @@ export function Records({ module }: { module: string }) {
                     />
                   </label>
                 ))}
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    name="active"
-                    defaultChecked={editing.active ?? true}
-                  />
-                  Alumno activo
-                </label>
-              </div>
-            ) : table === "teachers" || table === "courses" ? (
-              <div className="form-grid">
-                <label>
-                  Nombre
-                  <input name="name" required defaultValue={editing.name} />
-                </label>
-                {table === "teachers" ? (
-                  <label>
-                    Correo
-                    <input
-                      type="email"
-                      name="email"
-                      defaultValue={editing.email}
-                    />
-                  </label>
-                ) : (
-                  <>
-                    <TeacherSelect defaultValue={editing.teacher_id} />
-                    <label>
-                      Área
-                      <input name="area" defaultValue={editing.area} />
-                    </label>
-                    <label>
-                      Subárea
-                      <input name="subarea" defaultValue={editing.subarea} />
-                    </label>
-                  </>
-                )}
               </div>
             ) : (
               <>
@@ -662,21 +559,33 @@ export function Records({ module }: { module: string }) {
                 )}
               </>
             )}
-            <button disabled={busy}>
-              {busy ? "Guardando…" : "Guardar registro"}
-            </button>
+            {table === "students" ? (
+              <div className="student-editor-actions">
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    name="active"
+                    defaultChecked={editing.active ?? true}
+                    disabled={busy}
+                  />
+                  Alumno activo
+                </label>
+                <button disabled={busy}>
+                  {busy ? "Guardando…" : "Guardar alumno"}
+                </button>
+              </div>
+            ) : (
+              <button disabled={busy}>
+                {busy ? "Guardando…" : "Guardar registro"}
+              </button>
+            )}
           </form>
         </section>
       )}
       <section className="card">
         <div className="section-title">
           <h2>
-            {count}{" "}
-            {table === "students"
-              ? "alumnos"
-              : table === "questions"
-                ? "preguntas"
-                : "registros"}
+            {count} {table === "students" ? "alumnos" : "preguntas"}
           </h2>
           <input
             aria-label="Buscar registros"
@@ -700,19 +609,9 @@ export function Records({ module }: { module: string }) {
             <table>
               <thead>
                 <tr>
+                  <th>{table === "students" ? "Alumno" : "Pregunta"}</th>
                   <th>
-                    {table === "students"
-                      ? "Alumno"
-                      : table === "questions"
-                        ? "Pregunta"
-                        : "Nombre"}
-                  </th>
-                  <th>
-                    {table === "students"
-                      ? "Grado / sección"
-                      : table === "questions"
-                        ? "Área / tema"
-                        : "Información"}
+                    {table === "students" ? "Grado / sección" : "Área / tema"}
                   </th>
                   <th>Estado</th>
                   <th>Acciones</th>
@@ -725,24 +624,16 @@ export function Records({ module }: { module: string }) {
                       <strong>
                         {table === "students"
                           ? `${r.last_names}, ${r.first_names}`
-                          : table === "questions"
-                            ? r.prompt
-                            : r.name}
+                          : r.prompt}
                       </strong>
                       <small>
-                        {table === "students"
-                          ? r.level
-                          : table === "questions"
-                            ? r.payload?.type
-                            : r.id}
+                        {table === "students" ? r.level : r.payload?.type}
                       </small>
                     </td>
                     <td>
                       {table === "students"
                         ? `${r.grade} · ${r.section}`
-                        : table === "questions"
-                          ? `${r.area} · ${r.topic}`
-                          : r.email || r.teacher_id || "—"}
+                        : `${r.area} · ${r.topic}`}
                     </td>
                     <td>
                       <span className="badge">
@@ -765,19 +656,6 @@ export function Records({ module }: { module: string }) {
                       >
                         Editar
                       </button>
-                      {canDelete && (
-                        <button
-                          type="button"
-                          className="danger"
-                          disabled={busy}
-                          onClick={() => {
-                            setRecordToDelete(r);
-                            deleteDialogRef.current?.showModal();
-                          }}
-                        >
-                          Eliminar
-                        </button>
-                      )}
                     </td>
                   </tr>
                 ))}
@@ -787,51 +665,6 @@ export function Records({ module }: { module: string }) {
         )}
         <Pager page={page} count={count} setPage={setPage} />
       </section>
-      <DeleteConfirmation
-        dialogRef={deleteDialogRef}
-        title={table === "teachers" ? "Eliminar docente del catálogo" : "Eliminar curso"}
-        description="El registro se eliminará definitivamente del catálogo."
-        onConfirm={() => void deleteRecord()}
-      >
-        <p><strong>{recordToDelete?.name}</strong></p>
-      </DeleteConfirmation>
     </>
-  );
-}
-export function TeacherSelect({
-  defaultValue,
-}: {
-  defaultValue?: string | null;
-}) {
-  const [query, setQuery] = useState("");
-  const { rows, error } = useRows<{ id: string; name: string }>(
-    "teachers",
-    "id,name",
-    query,
-    "name",
-    0,
-    "name",
-  );
-  return (
-    <label>
-      Docente (opcional)
-      <input
-        placeholder="Filtrar docentes…"
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-      />
-      <select name="teacher_id" defaultValue={defaultValue ?? ""}>
-        <option value="">Sin asignar</option>
-        {defaultValue && !rows.some((r) => r.id === defaultValue) && (
-          <option value={defaultValue}>{defaultValue}</option>
-        )}
-        {rows.map((r) => (
-          <option value={r.id} key={r.id}>
-            {r.name}
-          </option>
-        ))}
-      </select>
-      {error && <small>{error}</small>}
-    </label>
   );
 }

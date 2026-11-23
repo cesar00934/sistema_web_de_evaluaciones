@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 import { WorkspaceModule } from "@/components/workspace-module";
 import { authenticated } from "@/lib/supabase/server";
@@ -9,6 +9,9 @@ export default async function Page({
   params: Promise<{ module: string }>;
 }) {
   const { module } = await params;
+  if (module === "reportes") redirect("/sistema/resultados");
+  if (module === "docentes" || module === "configuracion")
+    redirect("/sistema/examenes");
   if (module === "administracion") {
     const { db } = await authenticated();
     const { data } = await db.rpc("is_admin");
@@ -19,13 +22,10 @@ export default async function Page({
       "administracion",
       "preguntas",
       "alumnos",
-      "docentes",
       "examenes",
       "escaner",
       "resultados",
       "correccion",
-      "reportes",
-      "configuracion",
     ].includes(module)
   )
     notFound();

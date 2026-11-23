@@ -174,7 +174,8 @@ function markers(image: Raster, g: Uint8Array): Point[] {
 export function processOmr(
   image: Raster,
   page: SheetPage,
-): { answers: Answer[]; normalized: Raster; printedRows: number } {
+  keepNormalized = true,
+): { answers: Answer[]; normalized: Raster | null; printedRows: number } {
   const g = gray(image),
     points = markers(image, g),
     w = 1000,
@@ -188,20 +189,22 @@ export function processOmr(
     ],
     points,
   );
-  const data = new Uint8ClampedArray(w * h * 4),
+  const data = keepNormalized ? new Uint8ClampedArray(w * h * 4) : null,
     lum = new Uint8Array(w * h);
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
       const p = map(x / (w - 1), y / (h - 1)),
         sx = Math.min(image.width - 1, Math.max(0, Math.round(p.x))),
         sy = Math.min(image.height - 1, Math.max(0, Math.round(p.y))),
-        src = (sy * image.width + sx) * 4,
-        dst = (y * w + x) * 4;
-      data[dst] = image.data[src];
-      data[dst + 1] = image.data[src + 1];
-      data[dst + 2] = image.data[src + 2];
-      data[dst + 3] = image.data[src + 3];
-      lum[y * w + x] = g[sy * image.width + sx];
+        src = sy * image.width + sx,
+        dst = y * w + x;
+      lum[dst] = g[src];
+      if (data) {
+        data[dst * 4] = image.data[src * 4];
+        data[dst * 4 + 1] = image.data[src * 4 + 1];
+        data[dst * 4 + 2] = image.data[src * 4 + 2];
+        data[dst * 4 + 3] = image.data[src * 4 + 3];
+      }
     }
   const at = (x: number, y: number) =>
     lum[Math.max(0, Math.min(h - 1, y)) * w + Math.max(0, Math.min(w - 1, x))];
@@ -217,13 +220,12 @@ export function processOmr(
       no = 0;
     for (let y = -outer; y <= outer; y++)
       for (let x = -outer; x <= outer; x++) {
-        const d = x * x + y * y,
-          v = at(cx + x, cy + y);
+        const d = x * x + y * y;
         if (d <= inner * inner) {
-          inside += v;
+          inside += at(cx + x, cy + y);
           ni++;
         } else if (d >= start * start && d <= outer * outer) {
-          outside += v;
+          outside += at(cx + x, cy + y);
           no++;
         }
       }
@@ -296,5 +298,9 @@ export function processOmr(
       confidence: 0,
     })),
   );
-  return { answers, normalized: { width: w, height: h, data }, printedRows };
+  return {
+    answers,
+    normalized: data ? { width: w, height: h, data } : null,
+    printedRows,
+  };
 }

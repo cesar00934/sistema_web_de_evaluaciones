@@ -128,7 +128,12 @@ async function main() {
         return;
       }
       if (url.pathname === "/rest/v1/rpc/academic_summary") {
-        json(null);
+        const summary = await db.query<{ summary: unknown }>(
+          "select academic_summary($1,$2,$3,$4,$5,$6,$7,$8,$9) as summary",
+          [body.p_area, body.p_bimester, body.p_grade, body.p_section,
+            body.p_student, body.p_from, body.p_until, body.p_version, body.p_pending],
+        );
+        json(summary.rows[0].summary);
         return;
       }
       if (url.pathname === "/rest/v1/rpc/review_answer") {
@@ -146,15 +151,10 @@ async function main() {
         return;
       }
       const evidence = `${owner}/review.png`;
-      if (url.pathname === `/storage/v1/object/sign/scans/${evidence}`) {
-        if (req.method === "POST") {
-          json({
-            signedURL: `/object/sign/scans/${evidence}?token=local-test`,
-          });
-        } else {
-          res.setHeader("Content-Type", "image/png");
-          res.end(images.get(evidence));
-        }
+      if (url.pathname === `/storage/v1/object/scans/${evidence}`) {
+        assert.equal(req.method, "GET");
+        res.setHeader("Content-Type", "image/png");
+        res.end(images.get(evidence));
         return;
       }
       if (
@@ -182,21 +182,16 @@ async function main() {
         json({ Key: `questions/${path}` });
         return;
       }
-      if (url.pathname.startsWith("/storage/v1/object/sign/questions/")) {
+      if (url.pathname.startsWith("/storage/v1/object/questions/")) {
+        assert.equal(req.method, "GET");
         const path = decodeURIComponent(
-          url.pathname.slice("/storage/v1/object/sign/questions/".length),
+          url.pathname.slice("/storage/v1/object/questions/".length),
         );
-        if (req.method === "POST") {
-          json({
-            signedURL: `/object/sign/questions/${path}?token=local-test`,
-          });
-          return;
-        }
         res.setHeader("Content-Type", "image/png");
         res.end(images.get(path));
         return;
       }
-      if (["/", "/scanner", "/review"].includes(url.pathname)) {
+      if (["/", "/scanner", "/review", "/results"].includes(url.pathname)) {
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         res.end(
           '<html lang="es"><head><link rel="stylesheet" href="/globals.css"></head><body><div id="root"></div><script src="/harness.js"></script></body></html>',
@@ -220,7 +215,9 @@ async function main() {
             ? "image/png"
             : url.pathname.endsWith(".jpg")
               ? "image/jpeg"
-              : "font/ttf",
+              : url.pathname.endsWith(".woff2")
+                ? "font/woff2"
+                : "font/ttf",
         );
         res.end(await readFile(`public${url.pathname}`));
         return;
@@ -248,8 +245,10 @@ async function main() {
               on e.owner_id=v.owner_id and e.id=v.exam_id where v.owner_id=t.owner_id and v.id=t.version_id) as versions`
             : table === "scans"
               ? `, (select coalesce(json_agg(a),'[]') from answers a where a.owner_id=t.owner_id and a.scan_id=t.id) as answers,
-               (select coalesce(json_agg(a),'[]') from attachments a where a.owner_id=t.owner_id and a.scan_id=t.id) as attachments`
-              : "";
+               (select row_to_json(a) from attachments a where a.owner_id=t.owner_id and a.scan_id=t.id) as attachments`
+              : table === "versions"
+                ? ", (select row_to_json(e) from exams e where e.owner_id=t.owner_id and e.id=t.exam_id) as exams"
+                : "";
         let rows = (
           await db.query<Record<string, unknown>>(
             `select t.* ${reviewJoins} from public.${table} t where t.owner_id=$1`,
@@ -354,6 +353,13 @@ async function main() {
     });
     page.on("pageerror", (e) => errors.push(e.message));
     await page.goto(base);
+    assert.equal(
+      await page.evaluate(async () => {
+        const faces = await document.fonts.load('400 15px Inter');
+        return faces.length > 0 && getComputedStyle(document.body).fontFamily.startsWith("Inter");
+      }),
+      true,
+    );
     const excelBytes = await reportSpreadsheet(
       ["nombres", "apellidos", "nivel", "grado", "seccion", "codigo"],
       [["Ana", "P\u00e9rez", "PRIMARIA", 3, "A", "0012"]],
@@ -398,6 +404,14 @@ async function main() {
       .getByLabel("Enunciado", { exact: true })
       .fill("¿Cuánto es dos más dos?");
     await dialog.locator('input[name="topic"]').fill("Sumas guardadas");
+    assert.ok(await page.evaluate(() => Object.keys(sessionStorage).some((key) => key.endsWith(":exam-question"))), "El editor debe registrar el borrador en la pestaña.");
+    await page.reload();
+    await dialog.getByLabel("Enunciado", { exact: true }).waitFor({ timeout: 5000 }).catch(async (error) => {
+      throw new Error(`El borrador no reapareció. Errores: ${errors.join(", ")}. Pantalla: ${(await page.locator("body").innerText()).slice(0, 300)}`, { cause: error });
+    });
+    assert.equal(await dialog.getByLabel("Enunciado", { exact: true }).inputValue(), "¿Cuánto es dos más dos?");
+    assert.equal(await dialog.locator('input[name="topic"]').inputValue(), "Sumas guardadas");
+    assert.equal(await editor.getByLabel("Título de la evaluación").inputValue(), "Evaluación de unidad de prueba");
     // PNG bytes with no MIME type used to be rejected before an understandable preview.
     await dialog.locator('input[type="file"]').setInputFiles({
       name: "captura-sin-tipo.png",
@@ -436,6 +450,15 @@ async function main() {
       saved.settings.localQuestions[0].imagePath?.startsWith(owner + "/"),
     );
     assert.equal(images.size, 1);
+    assert.equal(
+      await editor.locator(".exam-bank").evaluate((bank) => {
+        const question = bank.parentElement?.querySelector(".exam-question");
+        return question !== null && question !== undefined &&
+          Boolean(bank.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING);
+      }),
+      true,
+      "El banco debe quedar antes de las preguntas agregadas.",
+    );
     await editor.getByLabel("Guardar también en mi banco").check();
     await editor
       .getByRole("button", { name: "Guardar evaluación", exact: true })
@@ -576,10 +599,6 @@ async function main() {
       fullPage: true,
     });
     await page.reload();
-    await page
-      .getByRole("button", { name: "Editar", exact: true })
-      .first()
-      .click();
     await page.getByLabel("Título de la evaluación").waitFor();
     assert.equal(
       await page.getByLabel("Título de la evaluación").inputValue(),
@@ -684,7 +703,7 @@ async function main() {
       "insert into students(id,code,first_names,last_names,grade,section) values('scanner-student','scanner-code','Ana','Pérez','1','A')",
     );
     await db.query(
-      "insert into versions(id,exam_id,label,questions,items,page_count,scale_maximum) values('scanner-version',$1,'Prueba de escáner',$2,$3,$4,20)",
+      "insert into versions(id,exam_id,label,questions,items,page_count,scale_maximum,automatic_revision) values('scanner-version',$1,'Prueba de escáner',$2,$3,$4,20,(select revision from exams where id=$1 and owner_id=auth.uid()))",
       [
         examRow.id,
         JSON.stringify(examRow.settings.localQuestions),
@@ -692,8 +711,24 @@ async function main() {
         scanPages.length,
       ],
     );
+    let versionPosts = 0;
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url() === `${base}/api/versions`) versionPosts++;
+    });
+    await page.getByRole("button", { name: "Ver PDF", exact: true }).first().click();
+    await page.getByRole("link", { name: "Descargar examen y OMR", exact: true }).waitFor();
+    assert.equal(versionPosts, 0, "Abrir una versión vigente no debe crear otra.");
     let workerStarts = 0;
+    let evidenceWrites = 0;
     page.on("worker", () => workerStarts++);
+    page.on("request", (request) => {
+      const pathname = new URL(request.url()).pathname;
+      if (
+        request.method() !== "GET" &&
+        (pathname.startsWith("/storage/v1/object/scans/") ||
+          pathname === "/rest/v1/attachments")
+      ) evidenceWrites++;
+    });
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto(`${base}/scanner`);
     const upload = page.locator('input[type="file"]'),
@@ -714,9 +749,8 @@ async function main() {
       .waitFor();
     assert.equal(workerStarts, 0);
     assert.equal(commits, 0);
-    await page
-      .getByRole("combobox", { name: "Alumno para este lote", exact: true })
-      .selectOption("scanner-student");
+    await page.getByLabel("Buscar alumno por apellido").fill("Pér");
+    await page.getByRole("button", { name: /Pérez, Ana/ }).click();
     await page
       .getByRole("alert")
       .filter({ hasText: "No se encontró un QR válido" })
@@ -740,7 +774,6 @@ async function main() {
     await page
       .getByAltText("Vista previa: hoja-preparada.png", { exact: true })
       .waitFor();
-    await page.getByLabel("Guardar copia comprimida para revisión").uncheck();
     await scanButton.waitFor({ state: "visible" });
     await page.waitForFunction(
       () =>
@@ -760,6 +793,8 @@ async function main() {
       .waitFor();
     assert.equal(workerStarts, 1);
     assert.equal(commits, 1);
+    assert.equal(evidenceWrites, 0);
+    assert.equal((await db.query("select id from attachments")).rows.length, 0);
     assert.equal(
       (
         await db.query(
@@ -826,10 +861,8 @@ async function main() {
       0,
     );
     assert.equal(await scanButton.isDisabled(), true);
-    await page
-      .getByRole("combobox", { name: "Alumno para este lote", exact: true })
-      .selectOption("scanner-student");
-    await page.getByLabel("Guardar copia comprimida para revisión").uncheck();
+    await page.getByLabel("Buscar alumno por apellido").fill("Pér");
+    await page.getByRole("button", { name: /Pérez, Ana/ }).click();
     await page.waitForFunction(
       () =>
         !document.querySelector<HTMLButtonElement>(".scan-submit button")
@@ -983,10 +1016,42 @@ async function main() {
       [evidencePath, evidence.length],
     );
     await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto(`${base}/results`);
+    const analytics = page.getByRole("region", { name: "Análisis de resultados" });
+    for (const name of [
+      "Estado de revisión",
+      "Aprobación",
+      "Distribución de notas",
+      "Resultados confirmados por área",
+      "Logro por tema",
+      "Rango de notas confirmadas",
+    ]) {
+      await analytics.getByRole("heading", { name, exact: true }).waitFor();
+    }
+    await page.getByRole("table").waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await analytics.evaluate((panel) =>
+      panel.scrollWidth <= Math.ceil(panel.getBoundingClientRect().width)));
+    await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto(`${base}/review`);
-    const reviewRow = page
-      .getByRole("row")
-      .filter({ hasText: "Versión de revisión" });
+    await page.getByLabel("Buscar alumno", { exact: true }).fill("Ana");
+    const filteredResults = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/rest/v1/results" &&
+        url.searchParams.get("student_id") === "eq.scanner-student";
+    });
+    await page.getByRole("list", { name: "Alumnos encontrados" })
+      .getByRole("button", { name: /Pérez, Ana/ }).click();
+    assert.equal((await filteredResults).ok(), true);
+    assert.equal(await page.getByLabel("Buscar alumno", { exact: true }).inputValue(), "Pérez, Ana");
+    await page.getByRole("button", { name: "Quitar filtro de alumno" }).waitFor();
+    await page.getByRole("button", { name: "Limpiar filtros", exact: true }).click();
+    const reviewResult = (await db.query<{ id: string }>(
+      "select id from results where version_id = 'review-version'",
+    )).rows[0];
+    const reviewRow = page.locator(`tr[data-result-id="${reviewResult.id}"]`);
+    await page.getByRole("columnheader", { name: "Grado y sección" }).waitFor();
+    assert.doesNotMatch(await reviewRow.innerText(), /Versión de revisión/);
     const openReview = () =>
       reviewRow.getByRole("button", { name: "Revisar", exact: true }).click();
     await openReview();
@@ -1011,52 +1076,14 @@ async function main() {
       await matchReview.locator(".answer-comparison strong").allTextContents(),
       ["B) Gas", "A) Sólido", "0 / 1"],
     );
-    await writing
-      .getByRole("paragraph")
-      .filter({ hasText: /^Se derrite$/ })
-      .waitFor();
-    await writing
-      .getByRole("link", { name: "Ver evidencia de la hoja 2" })
-      .click();
-    await page.locator("#evidencia-review-2 img").waitFor();
-    const crops = await page.evaluate(
-      async ({ pages, examId, path }) => {
-        const blob = await (await fetch(path)).blob();
-        const worker = new Worker("/workers/scan.worker.ts");
-        try {
-          return await new Promise<{
-            warning: string;
-            writtenWarning?: string;
-            written: { questionId: string; lines: Blob[] }[];
-          }>((resolve, reject) => {
-            worker.onmessage = (event) => resolve(event.data);
-            worker.onerror = (event) => reject(Error(event.message));
-            worker.postMessage({
-              file: new File([blob], "fixture.png"),
-              pages,
-              examId,
-              versionId: "review-version",
-              pageNumber: 2,
-              readWritten: true,
-            });
-          });
-        } finally {
-          worker.terminate();
-        }
-      },
-      {
-        pages: reviewPages,
-        examId: examRow.id,
-        path: `/storage/v1/object/sign/scans/${evidencePath}`,
-      },
-    );
-    assert.equal(crops.warning, "");
-    assert.equal(crops.writtenWarning, undefined);
-    assert.equal(crops.written[0].questionId, "review-written");
-    assert.equal(crops.written[0].lines.length, 1);
-    await vf
-      .getByText("Rectificar respuesta o puntaje", { exact: true })
-      .click();
+    await writing.getByRole("button", { name: "Ver detalle" }).click();
+    await writing.getByText("Se derrite", { exact: true }).waitFor();
+    assert.equal(await page.locator(".correction-panel img").count(), 0);
+    await page.getByRole("button", { name: /^Pendientes/ }).click();
+    await writing.waitFor();
+    assert.equal(await vf.count(), 0);
+    await page.getByRole("button", { name: /^Todas/ }).click();
+    await vf.getByRole("button", { name: "Corregir", exact: true }).click();
     const select = vf.getByRole("combobox");
     const score = vf.getByRole("spinbutton");
     await select.selectOption("0");
@@ -1065,12 +1092,14 @@ async function main() {
     assert.equal(await score.inputValue(), "0");
     await select.selectOption("0");
     await score.fill("1.5");
+    await vf.getByText("Observación", { exact: true }).click();
     await vf
       .getByLabel("Motivo u observación")
       .fill("Marca comprobada en la hoja");
     await vf
-      .getByRole("button", { name: "Guardar revisión y recalcular nota" })
+      .getByRole("button", { name: "Guardar corrección" })
       .click();
+    await vf.getByRole("button", { name: "Ver detalle" }).click();
     await vf.getByText("Puntaje docente 1.5 / 2").waitFor();
     await page.getByText("Nota 6.00 · 1 pendiente", { exact: true }).waitFor();
     assert.equal(
@@ -1087,7 +1116,8 @@ async function main() {
     });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.reload();
-    await openReview();
+    await vf.waitFor();
+    await vf.getByRole("button", { name: "Ver detalle" }).click();
     await vf
       .getByText("Marca comprobada en la hoja", { exact: false })
       .waitFor();
@@ -1101,17 +1131,17 @@ async function main() {
       path: "artifacts/ui/review-mobile.png",
       fullPage: true,
     });
-    await writing
-      .getByText("Revisar y confirmar puntaje", { exact: true })
-      .click();
+    await page.getByRole("button", { name: "Siguiente pendiente" }).click();
     await writing
       .getByLabel("Transcripción revisada")
       .fill("Se derrite con el calor");
-    await writing.getByRole("button", { name: "Puntaje completo: 2" }).click();
+    await writing.getByRole("button", { name: "Puntaje completo" }).click();
     await writing
-      .getByRole("button", { name: "Guardar revisión y recalcular nota" })
+      .getByRole("button", { name: "Guardar corrección" })
       .click();
     await page.getByText("Nota 14.00 · Confirmada", { exact: true }).waitFor();
+    await page.getByRole("button", { name: /^Revisadas/ }).click();
+    await writing.getByRole("button", { name: "Ver detalle" }).click();
     await writing
       .getByText("Se derrite con el calor", { exact: true })
       .filter({ visible: true })
@@ -1124,6 +1154,10 @@ async function main() {
       ).rows[0].transcript,
       transcript,
     );
+    await page.goto(`${base}/results`);
+    await analytics.locator(".result-columns").waitFor();
+    await analytics.locator(".result-range-track").waitFor();
+    await analytics.screenshot({ path: "artifacts/ui/resultados-analisis.png" });
     await db.query(
       `insert into exams(id,title)
        select 'saved-page-' || n, 'Evaluación de prueba ' || n
@@ -1163,7 +1197,7 @@ async function main() {
       "La última evaluación guardada encabeza la primera página aunque se edite desde otra página con una búsqueda activa",
       "Escáner: miniatura antes de asignar alumno, quitar archivo y ningún reconocimiento/guardado hasta pulsar el botón",
       "Escanear y guardar: Worker real y commit_scan SQL real, resultado del alumno y cola vacía tras guardar",
-      "Corrección: evidencia, recorte de hoja sintética, claves VF/relación, transcripción, puntaje parcial y recálculo SQL tras recargar",
+      "Corrección sin imágenes: filtros, navegación, claves VF/relación, transcripción y recálculo SQL tras recargar",
     ];
     await writeFile(
       "artifacts/ui/editor-smoke.json",

@@ -1,10 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticated } from "@/lib/supabase/server";
-import {
-  questionSchema,
-  sheetLayout,
-  questionScore,
-} from "@/lib/domain";
+import { sheetLayout, questionScore, type Question } from "@/lib/domain";
 import { z } from "zod";
 import { questionsForEvaluation } from "@/lib/evaluation";
 import { institutionalDefaults } from "@/lib/editor-defaults";
@@ -53,25 +49,47 @@ export async function POST(request: NextRequest) {
       if (lookupError) throw lookupError;
       if (existing) return NextResponse.json(existing);
     }
-    const { data: preferences } = await db
-      .from("settings")
-      .select("institution,preferences")
-      .eq("owner_id", user.id)
-      .maybeSingle();
-    let teacherName = String(exam.settings.teacherName ?? "");
-    if (!teacherName && exam.teacher_id) {
-      const { data: teacher } = await db
-        .from("teachers")
-        .select("name")
-        .eq("owner_id", user.id)
-        .eq("id", exam.teacher_id)
-        .maybeSingle();
-      teacherName = teacher?.name ?? "";
-    }
+    if (exam.question_ids.length > 250 || !exam.question_ids.length)
+      throw Error("Selecciona entre 1 y 250 preguntas");
+    const localIds = new Set(
+      ((exam.settings.localQuestions ?? []) as Question[]).map(
+        (question) => question.id,
+      ),
+    );
+    const missingIds = (exam.question_ids as string[]).filter(
+      (id) => !localIds.has(id),
+    );
+    const savedTeacher = String(exam.settings.teacherName ?? "");
+    const [preferencesResult, teacherResult, bankResult] = await Promise.all([
+      exam.settings.institution == null || exam.settings.institutional == null
+        ? db
+            .from("settings")
+            .select("institution,preferences")
+            .eq("owner_id", user.id)
+            .maybeSingle()
+        : null,
+      !savedTeacher && exam.teacher_id
+        ? db
+            .from("teachers")
+            .select("name")
+            .eq("owner_id", user.id)
+            .eq("id", exam.teacher_id)
+            .maybeSingle()
+        : null,
+      missingIds.length
+        ? db
+            .from("questions")
+            .select("id,payload")
+            .eq("owner_id", user.id)
+            .in("id", missingIds)
+        : null,
+    ]);
+    if (bankResult?.error) throw bankResult.error;
+    const preferences = preferencesResult?.data;
     const snapshotSettings = {
       ...exam.settings,
       localQuestions: undefined,
-      teacherName,
+      teacherName: savedTeacher || teacherResult?.data?.name || "",
       institution:
         exam.settings.institution ??
         preferences?.institution ??
@@ -81,27 +99,20 @@ export async function POST(request: NextRequest) {
         ...(exam.settings.institutional ?? preferences?.preferences ?? {}),
       },
     };
-    if (exam.question_ids.length > 250 || !exam.question_ids.length)
-      throw Error("Selecciona entre 1 y 250 preguntas");
-    const { data: bank, error: qe } = await db
-      .from("questions")
-      .select("id,payload")
-      .eq("owner_id", user.id)
-      .in("id", exam.question_ids);
-    if (qe) throw qe;
-    const questions = questionsForEvaluation(exam, bank).map((q) => {
-      const parsed = questionSchema.parse(q),
-        settings = exam.settings;
-      return {
-        ...parsed,
-        score: questionScore(
-          settings.scoringMode ?? "manual",
-          parsed.score,
-          exam.question_ids.length,
-          settings.total ?? 40,
-        ),
-      };
-    });
+    const questions = questionsForEvaluation(exam, bankResult?.data ?? []).map(
+      (q) => {
+        const settings = exam.settings;
+        return {
+          ...q,
+          score: questionScore(
+            settings.scoringMode ?? "manual",
+            q.score,
+            exam.question_ids.length,
+            settings.total ?? 40,
+          ),
+        };
+      },
+    );
     if (
       questions.reduce((n: number, q: { score: number }) => n + q.score, 0) <= 0
     )

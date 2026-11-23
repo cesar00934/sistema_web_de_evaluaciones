@@ -235,6 +235,10 @@ test("Real OMR reads marked pixels; missing markers refuse invented answers", ()
   assert.equal(r.printedRows, 1);
   assert.equal(r.answers[0].status, "answered");
   assert.equal(r.answers[0].selected, 1);
+  const withoutEvidence = processOmr(image, page, false);
+  assert.deepEqual(withoutEvidence.answers, r.answers);
+  assert.equal(withoutEvidence.printedRows, r.printedRows);
+  assert.equal(withoutEvidence.normalized, null);
   const white = {
     ...image,
     data: new Uint8ClampedArray(image.data.length).fill(255),

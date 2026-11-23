@@ -1,4 +1,6 @@
 "use client";
+import { useTabState } from "./use-tab-state";
+import { ReviewCoverage } from "./academic-chart";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { browserClient } from "@/lib/supabase/client";
 import { Heading, Pager, errorText, Empty } from "./common";
@@ -18,16 +20,17 @@ export function AdminPanel() {
   const [users, setUsers] = useState<Profile[]>([]),
     [resultOwners, setResultOwners] = useState<Record<string, string>>({}),
     [results, setResults] = useState<ResultRow[]>([]),
-    [page, setPage] = useState(0),
-    [userPage, setUserPage] = useState(0),
+    [page, setPage] = useTabState("admin-results-page", 0),
+    [userPage, setUserPage] = useTabState("admin-users-page", 0),
     [userCount, setUserCount] = useState(0),
     [count, setCount] = useState(0),
-    [owner, setOwner] = useState(""),
+    [pendingCount, setPendingCount] = useState<number | null>(null),
+    [owner, setOwner] = useTabState("admin-owner", ""),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false),
     [userToRemove, setUserToRemove] = useState<Profile | null>(null),
     [userToChange, setUserToChange] = useState<Profile | null>(null),
-    [query, setQuery] = useState("");
+    [query, setQuery] = useTabState("admin-user-search", "");
   const load = useCallback(async () => {
     const db = browserClient();
     let q = db
@@ -37,12 +40,18 @@ export function AdminPanel() {
       .order("email")
       .range(userPage * 25, userPage * 25 + 24);
     if (query) q = q.ilike("email", `%${query.replaceAll("%", "")}%`);
-    const [p, r] = await Promise.all([
+    let pending = db
+      .from("results")
+      .select("id", { count: "exact", head: true })
+      .gt("pending", 0);
+    if (owner) pending = pending.eq("owner_id", owner);
+    const [p, r, pendingResults] = await Promise.all([
       q,
       resultQuery(db, { ...emptyFilters, owner }).range(
         page * 25,
         page * 25 + 24,
       ),
+      pending,
     ]);
     if (p.error || r.error) {
       setMessage(p.error?.message ?? r.error?.message ?? "Error");
@@ -63,6 +72,7 @@ export function AdminPanel() {
       );
     } else setResultOwners({});
     setCount(r.count ?? 0);
+    setPendingCount(pendingResults.error ? null : pendingResults.count);
   }, [page, userPage, owner, query]);
   useEffect(() => {
     const timer = setTimeout(() => void load(), 200);
@@ -267,6 +277,16 @@ export function AdminPanel() {
             </button>
           )}
         </div>
+        {pendingCount !== null && (
+          <div className="admin-coverage">
+            <h3>
+              {owner
+                ? "Estado de los resultados del docente seleccionado"
+                : "Estado de los resultados de todos los docentes"}
+            </h3>
+            <ReviewCoverage total={count} pending={pendingCount} />
+          </div>
+        )}
         {!results.length ? (
           <Empty />
         ) : (
@@ -310,7 +330,9 @@ export function AdminPanel() {
         aria-describedby="change-role-description"
       >
         <h2 id="change-role-title">Confirmar cambio de rol</h2>
-        <p><strong>{userToChange?.email}</strong></p>
+        <p>
+          <strong>{userToChange?.email}</strong>
+        </p>
         <p id="change-role-description">
           {nextRole === "admin"
             ? "La cuenta podrá administrar usuarios y consultar las calificaciones de todos los docentes."
@@ -329,7 +351,9 @@ export function AdminPanel() {
             disabled={busy || !userToChange}
             onClick={() => void changeRole()}
           >
-            {nextRole === "admin" ? "Hacer administrador" : "Convertir en docente"}
+            {nextRole === "admin"
+              ? "Hacer administrador"
+              : "Convertir en docente"}
           </button>
         </div>
       </dialog>
@@ -340,7 +364,9 @@ export function AdminPanel() {
         confirmLabel="Eliminar acceso"
         onConfirm={() => void removeUser()}
       >
-        <p><strong>{userToRemove?.email}</strong></p>
+        <p>
+          <strong>{userToRemove?.email}</strong>
+        </p>
       </DeleteConfirmation>
     </>
   );

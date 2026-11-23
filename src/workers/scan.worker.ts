@@ -15,7 +15,6 @@ ctx.onmessage = async (e) => {
       versionId,
       pageNumber,
       readWritten,
-      saveEvidence = true,
     } = e.data as {
       file: File;
       pages: SheetPage[];
@@ -23,7 +22,6 @@ ctx.onmessage = async (e) => {
       versionId: string;
       pageNumber: number;
       readWritten: boolean;
-      saveEvidence?: boolean;
     };
     const hash = Array.from(
       new Uint8Array(
@@ -70,28 +68,16 @@ ctx.onmessage = async (e) => {
     let written: Awaited<ReturnType<typeof cropWrittenAnswers>> = [];
     let writtenWarning: string | undefined;
     try {
-      const result = processOmr(raster, page);
+      const needsWritten = readWritten && page.written.length > 0;
+      const result = processOmr(raster, page, needsWritten);
       answers = result.answers;
-      if (readWritten && page.written.length) {
+      if (needsWritten && result.normalized) {
         try {
           written = await cropWrittenAnswers(result.normalized, page);
         } catch {
           writtenWarning =
             "No se pudo preparar el área de escritura. Revisa la imagen.";
         }
-      }
-      if (saveEvidence) {
-        canvas.width = result.normalized.width;
-        canvas.height = result.normalized.height;
-        c.putImageData(
-          new ImageData(
-            new Uint8ClampedArray(result.normalized.data),
-            canvas.width,
-            canvas.height,
-          ),
-          0,
-          0,
-        );
       }
     } catch (error) {
       warning = error instanceof Error ? error.message : "No se pudo reconocer";
@@ -102,30 +88,12 @@ ctx.onmessage = async (e) => {
         confidence: 0,
       }));
     }
-    // Only now generate the storage copy. The source was never re-encoded for recognition.
-    let stored: Blob | undefined;
-    let thumbnail: Blob | undefined;
-    if (saveEvidence) {
-      const small = new OffscreenCanvas(
-        240,
-        Math.round((canvas.height / canvas.width) * 240),
-      );
-      small
-        .getContext("2d")!
-        .drawImage(canvas, 0, 0, small.width, small.height);
-      [stored, thumbnail] = await Promise.all([
-        canvas.convertToBlob({ type: "image/jpeg", quality: 0.86 }),
-        small.convertToBlob({ type: "image/jpeg", quality: 0.72 }),
-      ]);
-    }
     ctx.postMessage({
       ok: true,
       hash,
       answers,
       page: page.pageNumber,
       warning,
-      stored,
-      thumbnail,
       written,
       writtenWarning,
       identity,

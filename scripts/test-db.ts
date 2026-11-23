@@ -11,6 +11,16 @@ async function main() {
   };
   await db.exec(`create role anon;create role authenticated;create schema auth;create table auth.users(id uuid primary key,email text default '',raw_user_meta_data jsonb default '{}');create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;grant usage on schema auth,public to authenticated,anon;grant execute on function auth.uid() to authenticated,anon;
  create schema storage;create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);create table storage.objects(id uuid default gen_random_uuid(),bucket_id text,name text);alter table storage.objects enable row level security;create function storage.foldername(text) returns text[] language sql immutable as $$select string_to_array($1,'/')$$;grant usage on schema storage to authenticated,anon;grant select,insert,update,delete on storage.objects to authenticated;`);
+  await db.exec(`
+    create table auth.sessions (
+      id uuid primary key,
+      user_id uuid not null references auth.users(id),
+      created_at timestamptz not null default now()
+    );
+    create function auth.jwt() returns jsonb language sql stable as $$
+      select jsonb_build_object('session_id', current_setting('request.jwt.claim.session_id', true))
+    $$;
+  `);
   for (const name of [
     "001_academic.sql",
     "002_storage.sql",
@@ -24,14 +34,20 @@ async function main() {
     "010_remove_versions.sql",
     "011_evaluation_save_order.sql",
     "012_original_version_names.sql",
+    "013_session_lifetime.sql",
   ])
     await db.exec(await readFile(`supabase/migrations/${name}`, "utf8"));
   const u = "11111111-1111-4111-8111-111111111111",
     other = "22222222-2222-4222-8222-222222222222";
   await db.query("insert into auth.users(id) values($1),($2)", [u, other]);
   const asUser = async (id: string) => {
-    await db.exec(`reset role;set role authenticated;`);
-    await db.query(`select set_config('request.jwt.claim.sub',$1,false)`, [id]);
+    await db.exec("reset role");
+    await db.query("insert into auth.sessions(id,user_id) values($1,$1) on conflict do nothing", [id]);
+    await db.exec("set role authenticated");
+    await db.query(
+      "select set_config('request.jwt.claim.sub',$1,false), set_config('request.jwt.claim.session_id',$1,false)",
+      [id],
+    );
   };
   await asUser(u);
   await db.exec(
@@ -609,6 +625,26 @@ async function main() {
     /Solo un administrador/,
   );
   ok("Solo otro administrador retira una cuenta; el acceso termina y se conserva su historial");
+  await asUser(admin);
+  await db.exec("reset role");
+  await db.query("update auth.sessions set created_at = now() - interval '8 hours' where id = $1", [admin]);
+  await db.exec("set role authenticated");
+  for (const sessionId of [admin, u, "malformed"]) {
+    await db.query("select set_config('request.jwt.claim.session_id', $1, false)", [sessionId]);
+    assert.deepEqual(
+      (await db.query("select account_is_active() as active, is_admin() as admin")).rows,
+      [{ active: false, admin: false }],
+    );
+    assert.equal((await db.query("select id from results")).rows.length, 0);
+    await assert.rejects(() => db.query("select admin_set_role($1, 'admin')", [u]), /Solo el administrador/);
+  }
+  await asUser(u);
+  await db.exec("reset role");
+  await db.query("delete from auth.sessions where id = $1", [u]);
+  await db.exec("set role authenticated");
+  assert.equal((await db.query("select id from students")).rows.length, 0);
+  await assert.rejects(() => db.query("select archive_evaluation('e', 1)"), /ya no tiene acceso/);
+  ok("Las sesiones vencidas, ajenas, malformadas o revocadas pierden acceso incluso con un JWT anterior");
   await mkdir("artifacts", { recursive: true });
   await writeFile(
     "artifacts/db-verification.json",

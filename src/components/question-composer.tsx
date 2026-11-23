@@ -1,4 +1,5 @@
 "use client";
+import { useTabState } from "./use-tab-state";
 import { useEffect, useRef, useState } from "react";
 import { questionSchema, type Question } from "@/lib/domain";
 import { CatalogInput } from "./catalog";
@@ -39,16 +40,24 @@ export function QuestionComposer({
   bankOnly?: boolean;
   initialBank?: boolean;
 }) {
-  const [q, setQ] = useState<Question>(initial),
-    [vfKeys, setVfKeys] = useState<(boolean | undefined)[]>(
+  const draft = `question-${bankOnly ? "bank" : "exam"}-${initial.id}`;
+  const [q, setQ, clearQuestion] = useTabState(draft, initial),
+    [vfKeys, setVfKeys, clearVf] = useTabState<(boolean | undefined | null)[]>(
+      draft + "-vf",
       initial.trueFalseStatements.map((_, i) => initial.trueFalseAnswers[i]),
     ),
-    [matchingKeys, setMatchingKeys] = useState<(number | undefined)[]>(
+    [matchingKeys, setMatchingKeys, clearMatching] = useTabState<
+      (number | undefined | null)[]
+    >(
+      draft + "-matching",
       initial.leftColumn.map((_, i) => initial.matchingAnswers[i]),
     ),
     [imagePreview, setImagePreview] = useState(""),
     [imageMessage, setImageMessage] = useState(""),
-    [toBank, setToBank] = useState(bankOnly || initialBank),
+    [toBank, setToBank, clearBank] = useTabState(
+      draft + "-save-bank",
+      bankOnly || initialBank,
+    ),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
   const { id: ownerId } = useWorkspace();
@@ -75,9 +84,16 @@ export function QuestionComposer({
     }));
     setMatchingKeys((keys) =>
       Array.from({ length: count }, (_, i) =>
-        keys[i] !== undefined && keys[i]! < count ? keys[i] : undefined,
+        keys[i] != null && keys[i]! < count ? keys[i] : undefined,
       ),
     );
+  }
+  function close() {
+    clearQuestion();
+    clearVf();
+    clearMatching();
+    clearBank();
+    onClose();
   }
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -86,15 +102,13 @@ export function QuestionComposer({
       if (
         q.type === "trueFalse" &&
         (vfKeys.length !== q.trueFalseStatements.length ||
-          vfKeys.some((v) => v === undefined))
+          vfKeys.some((v) => v == null))
       )
         throw Error("Selecciona Verdadero o Falso para cada enunciado.");
       if (
         q.type === "matching" &&
         (matchingKeys.length !== q.leftColumn.length ||
-          matchingKeys.some(
-            (k) => k === undefined || k >= q.rightColumn.length,
-          ))
+          matchingKeys.some((k) => k == null || k >= q.rightColumn.length))
       )
         throw Error(
           "Selecciona la letra correcta para cada elemento de la columna A.",
@@ -115,7 +129,7 @@ export function QuestionComposer({
         referenceAnswer: q.type === "openResponse" ? q.referenceAnswer : "",
       });
       await onSave(parsed, toBank);
-      onClose();
+      close();
     } catch (e) {
       setMessage(errorText(e));
     } finally {
@@ -157,7 +171,7 @@ export function QuestionComposer({
             type="button"
             className="text-button"
             disabled={busy}
-            onClick={onClose}
+            onClick={close}
           >
             Cerrar
           </button>
@@ -213,6 +227,7 @@ export function QuestionComposer({
           <label>
             Enunciado
             <textarea
+              aria-label="Enunciado"
               rows={3}
               value={q.prompt}
               required
@@ -320,9 +335,7 @@ export function QuestionComposer({
                     <select
                       aria-label={`Respuesta correcta ${i + 1}`}
                       required
-                      value={
-                        vfKeys[i] === undefined ? "" : vfKeys[i] ? "V" : "F"
-                      }
+                      value={vfKeys[i] == null ? "" : vfKeys[i] ? "V" : "F"}
                       onChange={(e) =>
                         setVfKeys((keys) =>
                           q.trueFalseStatements.map((_, j) =>
@@ -467,7 +480,7 @@ export function QuestionComposer({
                 {q.leftColumn
                   .map(
                     (_, i) =>
-                      `${i + 1} → ${matchingKeys[i] === undefined ? "pendiente" : String.fromCharCode(97 + matchingKeys[i]!)}`,
+                      `${i + 1} → ${matchingKeys[i] == null ? "pendiente" : String.fromCharCode(97 + matchingKeys[i]!)}`,
                   )
                   .join(" · ")}
               </p>
@@ -578,7 +591,7 @@ export function QuestionComposer({
             type="button"
             className="secondary"
             disabled={busy}
-            onClick={onClose}
+            onClick={close}
           >
             Cancelar
           </button>

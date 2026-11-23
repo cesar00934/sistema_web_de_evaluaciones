@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
 import {
   LayoutDashboard,
   Users,
@@ -10,25 +10,22 @@ import {
   ScanLine,
   CheckCheck,
   ChartNoAxesCombined,
-  Settings,
   LogOut,
-  GraduationCap,
+  ChevronDown,
   Menu,
-  Cloud,
+  X,
 } from "lucide-react";
 import { browserClient } from "@/lib/supabase/client";
 import { useCatalog } from "./catalog";
+import { useWorkspace } from "./workspace-context";
 const links = [
   ["", "Inicio", LayoutDashboard],
   ["alumnos", "Alumnos", Users],
-  ["docentes", "Docentes y cursos", GraduationCap],
   ["preguntas", "Banco de preguntas", BookOpen],
   ["examenes", "Evaluaciones", FileText],
   ["escaner", "Escáner", ScanLine],
   ["correccion", "Corrección", CheckCheck],
-  ["resultados", "Resultados", ChartNoAxesCombined],
-  ["reportes", "Reportes y análisis", ChartNoAxesCombined],
-  ["configuracion", "Configuración", Settings],
+  ["resultados", "Resultados y análisis", ChartNoAxesCombined],
 ] as const;
 export function Shell({
   email,
@@ -39,27 +36,98 @@ export function Shell({
   children: React.ReactNode;
   role?: "teacher" | "admin";
 }) {
-  const router = useRouter(),
-    path = usePathname(),
+  const path = usePathname(),
     [open, setOpen] = useState(false);
   const { error: catalogError } = useCatalog(false);
+  const [logoutPending, setLogoutPending] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
+  const { id } = useWorkspace();
+  useEffect(() => {
+    const db = browserClient();
+    let checking = false;
+    let disposed = false;
+    async function checkSession() {
+      if (checking || document.visibilityState !== "visible") return;
+      checking = true;
+      try {
+        const { data, error, status } = await db.rpc("account_is_active");
+        if (!disposed && (status === 401 || (!error && data === false)))
+          window.location.replace("/login");
+      } finally {
+        checking = false;
+      }
+    }
+    const timer = window.setInterval(() => void checkSession(), 60_000);
+    const onVisibility = () => void checkSession();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+  useEffect(() => {
+    const key = `cramer:tab:${id}:scroll:${path}`;
+    let position = 0;
+    try {
+      position = Number(sessionStorage.getItem(key)) || 0;
+    } catch {
+      return;
+    }
+    let restoring = position > 0;
+    const observer = new ResizeObserver(() => {
+      if (!restoring) return;
+      if (document.documentElement.scrollHeight - window.innerHeight < position)
+        return;
+      window.scrollTo({ top: position, behavior: "instant" });
+      finish();
+    });
+    function finish() {
+      restoring = false;
+      observer.disconnect();
+    }
+    const timeout = window.setTimeout(finish, 3000);
+    if (restoring) observer.observe(document.body);
+    function save() {
+      if (restoring) return;
+      try {
+        sessionStorage.setItem(key, String(window.scrollY));
+      } catch {
+        // Scrolling remains available without browser storage.
+      }
+    }
+    window.addEventListener("scroll", save, { passive: true });
+    window.addEventListener("wheel", finish, { passive: true });
+    window.addEventListener("touchstart", finish, { passive: true });
+    window.addEventListener("keydown", finish);
+    return () => {
+      finish();
+      window.clearTimeout(timeout);
+      window.removeEventListener("scroll", save);
+      window.removeEventListener("wheel", finish);
+      window.removeEventListener("touchstart", finish);
+      window.removeEventListener("keydown", finish);
+    };
+  }, [id, path]);
   return (
     <div className="app">
-      <aside className={open ? "sidebar open" : "sidebar"}>
+      <aside
+        id="workspace-sidebar"
+        className={open ? "sidebar open" : "sidebar"}
+      >
         <Link className="brand" href="/sistema">
-          <span className="brand-mark">C</span>
+          <span className="brand-mark" aria-hidden="true">
+            C
+          </span>
           <span>
-            CRAMER <b>EVAL</b>
-            <small>GESTIÓN ACADÉMICA</small>
+            Evaluaciones <b>Cramer</b>
           </span>
         </Link>
-        <span className="nav-label">ESPACIO DE TRABAJO</span>
-        <nav>
+        <nav aria-label="Navegación principal">
           {links.map(([slug, label, Icon]) => (
             <Link
               key={slug}
               href={`/sistema${slug ? `/${slug}` : ""}`}
-              prefetch={false}
               onClick={() => setOpen(false)}
               className={
                 path === `/sistema${slug ? `/${slug}` : ""}` ? "active" : ""
@@ -74,50 +142,86 @@ export function Shell({
               className={path === "/sistema/administracion" ? "active" : ""}
               href="/sistema/administracion"
               prefetch={false}
+              onClick={() => setOpen(false)}
             >
               <Users size={19} />
               Administración
             </Link>
           )}
         </nav>
-        <div className="sidebar-foot">
-          <Cloud size={17} />
-          <span>
-            Espacio privado
-            <br />
-            <small>Datos protegidos por cuenta</small>
-          </span>
+        <div className="sidebar-account">
+          <button
+            type="button"
+            className="account-trigger"
+            popoverTarget="sidebar-account-menu"
+          >
+            <span className="avatar" aria-hidden="true">
+              {email[0]?.toUpperCase() || "C"}
+            </span>
+            <span className="account-trigger-email" title={email}>
+              {email || "Mi cuenta"}
+            </span>
+            <ChevronDown size={15} aria-hidden="true" />
+          </button>
+          <div
+            id="sidebar-account-menu"
+            popover="auto"
+            className="account-popover"
+            aria-label="Cuenta"
+          >
+            <div className="account">
+              <span className="avatar" aria-hidden="true">
+                {email[0]?.toUpperCase() || "C"}
+              </span>
+              <span className="account-email" title={email}>
+                {email || "Mi cuenta"}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="sidebar-logout"
+              disabled={logoutPending}
+              onClick={async () => {
+                setLogoutPending(true);
+                setLogoutError("");
+                try {
+                  const { error } = await browserClient().auth.signOut({
+                    scope: "local",
+                  });
+                  if (error) throw error;
+                  window.location.replace("/login");
+                } catch {
+                  setLogoutError(
+                    "No se pudo cerrar la sesión. Intenta otra vez.",
+                  );
+                  setLogoutPending(false);
+                }
+              }}
+            >
+              <LogOut size={18} aria-hidden="true" />
+              {logoutPending ? "Cerrando sesión…" : "Cerrar sesión"}
+            </button>
+            {logoutError && (
+              <p className="error" role="alert">
+                {logoutError}
+              </p>
+            )}
+          </div>
         </div>
       </aside>
       <div className="workspace">
-        <header className="topbar">
+        <div className="mobile-navigation">
           <button
-            aria-label="Abrir navegación"
+            type="button"
+            aria-label={open ? "Cerrar navegación" : "Abrir navegación"}
+            aria-expanded={open}
+            aria-controls="workspace-sidebar"
             className="icon-button mobile-menu"
-            onClick={() => setOpen(!open)}
+            onClick={() => setOpen((visible) => !visible)}
           >
-            <Menu />
+            {open ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
           </button>
-          <span className="muted">
-            Plataforma de evaluación{" "}
-            <span className="desktop">/ Espacio docente</span>
-          </span>
-          <div className="account">
-            <span className="avatar">{email[0]?.toUpperCase()}</span>
-            <span className="desktop">{email}</span>
-            <button
-              className="icon-button"
-              aria-label="Cerrar sesión"
-              onClick={async () => {
-                await browserClient().auth.signOut();
-                router.replace("/login");
-                router.refresh();
-              }}
-            >
-              <LogOut size={18} />
-            </button>
-          </div>
-        </header>
+        </div>
         <main className="content">
           {catalogError && <p className="notice">{catalogError}</p>}
           {children}

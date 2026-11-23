@@ -30,12 +30,15 @@ export async function serverClient() {
 }
 export async function authenticated() {
   const db = await serverClient();
-  const {
-    data: { user },
-    error,
-  } = await db.auth.getUser();
+  const [
+    {
+      data: { user },
+      error,
+    },
+    { data: active, error: accessError },
+  ] = await Promise.all([db.auth.getUser(), db.rpc("account_is_active")]);
   if (error || !user) throw Error("Sesión requerida");
-  const { data: active, error: accessError } = await db.rpc("account_is_active");
-  if (accessError || !active) throw Error("Esta cuenta no tiene acceso al sistema");
+  if (accessError || !active)
+    throw Error("Esta cuenta no tiene acceso al sistema");
   return { db, user };
 }

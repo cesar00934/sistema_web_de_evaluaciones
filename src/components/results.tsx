@@ -1,7 +1,9 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { ResultsAnalytics, type ResultsSummary } from "./results-analytics";
+import { useTabState } from "./use-tab-state";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Heading, Empty, Pager, errorText, download } from "./common";
-import { PrivateImage } from "./private-image";
 import { browserClient } from "@/lib/supabase/client";
 import {
   emptyFilters,
@@ -13,11 +15,11 @@ import {
 import type { Answer, Item, Version } from "@/lib/domain";
 import { AnswerReview } from "./answer-review";
 import {
+  itemReading,
   readingLabels,
   optionLabel,
   parseWrittenTranscript,
 } from "@/lib/review-reading";
-import { recognize } from "@/lib/worker-client";
 import { useWorkspace } from "./workspace-context";
 import { DeleteConfirmation } from "./delete-confirmation";
 interface ReviewScan {
@@ -33,7 +35,6 @@ interface ReviewScan {
     status: Answer["status"];
     confidence: number;
   }[];
-  attachments: { id: string; path: string; thumbnail_path: string | null }[];
 }
 interface Review {
   version: Version;
@@ -45,22 +46,6 @@ interface Review {
   }[];
   result: ResultRow;
 }
-interface Summary {
-  total: number;
-  pending: number;
-  average: number | null;
-  maximum: number | null;
-  minimum: number | null;
-  passed: number;
-  courses: { area: string; count: number; average: number }[];
-  topics: {
-    topic: string;
-    percentage: number;
-    obtained: number;
-    maximum: number;
-  }[];
-  distribution: { label: number; count: number }[] | null;
-}
 async function saveTranscript(scanId: string, text: string) {
   const { error } = await browserClient().rpc("update_transcript", {
     p_scan: scanId,
@@ -68,35 +53,156 @@ async function saveTranscript(scanId: string, text: string) {
   });
   if (error) throw error;
 }
+type QuestionFilter = "all" | "pending" | "doubtful" | "reviewed";
+
 export function Results({ mode }: { mode: string }) {
   const { id: ownerId } = useWorkspace();
-  const [filters, setFilters] = useState<Filters>({
+  type ReviewLocation = Pick<
+    ResultRow,
+    "id" | "owner_id" | "student_id" | "version_id"
+  >;
+  const [location, setLocation] = useTabState<ReviewLocation | null>(
+    mode + "-review",
+    null,
+  );
+  const openedReview = useRef<string | null>(null);
+  const [transcriptDrafts, setTranscriptDrafts] = useTabState<
+    Record<string, string>
+  >(mode + "-transcripts", {});
+  const [questionFilter, setQuestionFilter] = useState<QuestionFilter>("all");
+  const [editingQuestion, setEditingQuestion] = useState<string | null>(null);
+  const [capturePage, setCapturePage] = useState<number | null>(null);
+  const reviewPanelRef = useRef<HTMLElement>(null);
+  const [storedFilters, setFilters] = useTabState<Filters>(mode + "-filters", {
       ...emptyFilters,
       owner: ownerId,
-      pending: mode === "correccion",
     }),
-    [page, setPage] = useState(0),
+    [page, setPage] = useTabState(mode + "-page", 0),
     [rows, setRows] = useState<ResultRow[]>([]),
     [count, setCount] = useState(0),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false),
-    [summary, setSummary] = useState<Summary | null>(null),
+    [summary, setSummary] = useState<ResultsSummary | null>(null),
     [review, setReview] = useState<Review | null>(null),
-    [openSheets, setOpenSheets] = useState<Record<string, boolean>>({}),
-    [selected, setSelected] = useState<string[]>([]),
     [resultToDelete, setResultToDelete] = useState<ResultRow | null>(null);
+  const { student, version, from, until } = storedFilters;
+  const filters = useMemo(
+    () => ({ ...emptyFilters, owner: ownerId, student, version, from, until }),
+    [ownerId, student, version, from, until],
+  );
+  const invalidDates = Boolean(from && until && from > until);
+  const resultsRequestRef = useRef(0);
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
+  const [examSearch, setExamSearch] = useTabState(mode + "-exam-search", "");
+  const [versionLabel, setVersionLabel] = useTabState(
+    mode + "-version-label",
+    "",
+  );
+  const [versionOptions, setVersionOptions] = useState<
+    { id: string; label: string; exams: { title: string } }[]
+  >([]);
+  const [versionStatus, setVersionStatus] = useState("");
+  useEffect(() => {
+    const title = examSearch.trim();
+    if (!title) return;
+    const request = new AbortController();
+    const timer = setTimeout(async () => {
+      setVersionStatus("Buscando…");
+      const escaped = title.replace(/[\\%_]/g, "\\$&");
+      const { data, error } = await browserClient()
+        .from("versions")
+        .select("id,label,exams!inner(title)")
+        .eq("owner_id", ownerId)
+        .ilike("exams.title", `%${escaped}%`)
+        .order("created_at", { ascending: false })
+        .limit(12)
+        .abortSignal(request.signal);
+      if (request.signal.aborted) return;
+      const options = (data ?? []) as unknown as typeof versionOptions;
+      setVersionOptions(options);
+      setVersionStatus(
+        error
+          ? "No se pudo buscar evaluaciones."
+          : options.length
+            ? ""
+            : "No hay versiones con ese título.",
+      );
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      request.abort();
+    };
+  }, [examSearch, ownerId]);
+  const [studentSearch, setStudentSearch] = useState("");
+  const [studentLabel, setStudentLabel] = useTabState(
+    mode + "-student-label",
+    "",
+  );
+  const [studentOptions, setStudentOptions] = useState<
+    {
+      id: string;
+      first_names: string;
+      last_names: string;
+      grade: string;
+      section: string;
+    }[]
+  >([]);
+  const [studentStatus, setStudentStatus] = useState("");
+  useEffect(() => {
+    const terms = studentSearch.trim().split(/\s+/).filter(Boolean);
+    if (!terms.length) return;
+    const request = new AbortController();
+    const timer = setTimeout(async () => {
+      let query = browserClient()
+        .from("students")
+        .select("id,first_names,last_names,grade,section")
+        .eq("owner_id", ownerId);
+      for (const term of terms) {
+        // Quote each pattern for PostgREST and escape SQL wildcard characters.
+        const literal = term.replace(
+          /[\\%_]/g,
+          (character) => "\\" + character,
+        );
+        const pattern = JSON.stringify("%" + literal + "%");
+        query = query.or(
+          "first_names.ilike." + pattern + ",last_names.ilike." + pattern,
+        );
+      }
+      const { data, error } = await query
+        .order("last_names")
+        .order("id")
+        .limit(12)
+        .abortSignal(request.signal);
+      if (request.signal.aborted) return;
+      setStudentOptions(data ?? []);
+      setStudentStatus(
+        error
+          ? "No se pudo buscar alumnos."
+          : data?.length
+            ? ""
+            : "No hay alumnos con ese nombre.",
+      );
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      request.abort();
+    };
+  }, [ownerId, studentSearch]);
+
   const load = useCallback(async () => {
+    if (invalidDates) return;
+    const request = ++resultsRequestRef.current;
     try {
       const db = browserClient();
       const { data, error, count } = await resultQuery(db, filters).range(
         page * 25,
         page * 25 + 24,
       );
+      if (request !== resultsRequestRef.current) return;
       if (error) throw error;
       setRows(data as unknown as ResultRow[]);
       setCount(count ?? 0);
-      if (mode !== "reportes") return;
+      if (mode === "correccion") return;
       const { data: summary, error: se } = await db.rpc("academic_summary", {
         p_area: filters.area,
         p_bimester: filters.bimester,
@@ -106,74 +212,92 @@ export function Results({ mode }: { mode: string }) {
         p_version: filters.version,
         p_pending: filters.pending,
         p_from: filters.from ? `${filters.from}T00:00:00-05:00` : null,
-        p_until: filters.until ? `${filters.until}T23:59:59-05:00` : null,
+        p_until: filters.until
+          ? new Date(
+              Date.parse(`${filters.until}T00:00:00-05:00`) + 86400000,
+            ).toISOString()
+          : null,
       });
+      if (request !== resultsRequestRef.current) return;
       if (se) throw se;
       setSummary(summary);
     } catch (e) {
-      setMessage(errorText(e));
+      if (request === resultsRequestRef.current) setMessage(errorText(e));
     }
-  }, [filters, page, mode]);
+  }, [filters, page, mode, invalidDates]);
   useEffect(() => {
-    const searching =
-      filters.area ||
-      filters.bimester ||
-      filters.grade ||
-      filters.section ||
-      filters.student ||
-      filters.version;
-    const t = setTimeout(() => void load(), searching ? 300 : 0);
-    return () => clearTimeout(t);
-  }, [filters, load]);
-  async function open(result: ResultRow) {
-    try {
-      const db = browserClient(),
-        [v, s, m, current] = await Promise.all([
-          db
-            .from("versions")
-            .select("id,exam_id,label,questions,items,page_count")
-            .eq("id", result.version_id)
-            .eq("owner_id", result.owner_id)
-            .single(),
-          db
-            .from("scans")
-            .select(
-              "id,page_number,status,transcript,warning,created_at,answers(question_id,selected,status,confidence),attachments(id,path,thumbnail_path)",
-            )
-            .eq("version_id", result.version_id)
-            .eq("owner_id", result.owner_id)
-            .eq("student_id", result.student_id)
-            .order("page_number")
-            .order("created_at")
-            .order("id"),
-          db
-            .from("manual_grades")
-            .select("question_id,score,rubric")
-            .eq("version_id", result.version_id)
-            .eq("owner_id", result.owner_id)
-            .eq("student_id", result.student_id),
-          db
-            .from("results")
-            .select(resultColumns)
-            .eq("id", result.id)
-            .eq("owner_id", result.owner_id)
-            .single(),
-        ]);
-      for (const r of [v, s, m, current]) if (r.error) throw r.error;
-      setReview({
-        version: v.data!,
-        scans: s.data!,
-        manual: m.data!,
-        result: current.data as unknown as ResultRow,
-      });
-      setSelected([]);
-    } catch (e) {
-      setMessage(errorText(e));
-    }
-  }
+    const timer = setTimeout(() => void load(), 0);
+    return () => {
+      clearTimeout(timer);
+      resultsRequestRef.current++;
+    };
+  }, [load]);
+  const open = useCallback(
+    async (result: ReviewLocation) => {
+      openedReview.current = result.id;
+      try {
+        const db = browserClient(),
+          [v, s, m, current] = await Promise.all([
+            db
+              .from("versions")
+              .select("id,exam_id,label,questions,items,page_count")
+              .eq("id", result.version_id)
+              .eq("owner_id", result.owner_id)
+              .single(),
+            db
+              .from("scans")
+              .select(
+                "id,page_number,status,transcript,warning,created_at,answers(question_id,selected,status,confidence)",
+              )
+              .eq("version_id", result.version_id)
+              .eq("owner_id", result.owner_id)
+              .eq("student_id", result.student_id)
+              .order("page_number")
+              .order("created_at")
+              .order("id"),
+            db
+              .from("manual_grades")
+              .select("question_id,score,rubric")
+              .eq("version_id", result.version_id)
+              .eq("owner_id", result.owner_id)
+              .eq("student_id", result.student_id),
+            db
+              .from("results")
+              .select(resultColumns)
+              .eq("id", result.id)
+              .eq("owner_id", result.owner_id)
+              .single(),
+          ]);
+        for (const r of [v, s, m, current]) if (r.error) throw r.error;
+        setLocation({
+          id: result.id,
+          owner_id: result.owner_id,
+          student_id: result.student_id,
+          version_id: result.version_id,
+        });
+        setReview({
+          version: v.data!,
+          scans: s.data ?? [],
+          manual: m.data!,
+          result: current.data as unknown as ResultRow,
+        });
+      } catch (e) {
+        setMessage(errorText(e));
+      }
+    },
+    [setLocation],
+  );
+  useEffect(() => {
+    if (
+      location &&
+      location.owner_id === ownerId &&
+      openedReview.current !== location.id
+    )
+      void open(location);
+  }, [location, ownerId, open]);
   async function manual(e: React.FormEvent<HTMLFormElement>, item: Item) {
     e.preventDefault();
-    if (!review || busy) return;
+    if (!review || busy) return false;
     setBusy(true);
     const f = new FormData(e.currentTarget);
     try {
@@ -189,40 +313,13 @@ export function Results({ mode }: { mode: string }) {
         },
       });
       if (error) throw error;
-      setMessage("Revisión guardada. Se conserva al reprocesar.");
+      setMessage("Corrección guardada.");
       await open(review.result);
       await load();
+      return true;
     } catch (e) {
       setMessage(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function removeImages() {
-    if (!review || !selected.length) return;
-    setBusy(true);
-    try {
-      const db = browserClient(),
-        images = review.scans
-          .flatMap((s) => s.attachments)
-          .filter((a) => selected.includes(a.id));
-      for (const a of images) {
-        const { error } = await db.storage
-          .from("scans")
-          .remove([a.path, ...(a.thumbnail_path ? [a.thumbnail_path] : [])]);
-        if (error) throw error;
-        const { error: de } = await db
-          .from("attachments")
-          .delete()
-          .eq("id", a.id);
-        if (de) throw de;
-      }
-      await open(review.result);
-      setMessage(
-        "Imágenes eliminadas. Respuestas, notas y resultados conservados.",
-      );
-    } catch (e) {
-      setMessage(errorText(e));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -263,8 +360,7 @@ export function Results({ mode }: { mode: string }) {
         review.result.owner_id === ownerId
       ) {
         setReview(null);
-        setOpenSheets({});
-        setSelected([]);
+        setLocation(null);
       }
       setMessage("Resultado e imágenes eliminados.");
       if (page > 0 && rows.length === 1) setPage(page - 1);
@@ -286,7 +382,12 @@ export function Results({ mode }: { mode: string }) {
       });
       const response = await fetch(`/api/reports?${params}`);
       if (!response.ok) throw Error((await response.json()).error);
-      download(await response.blob(), `resultados.${format}`);
+      download(
+        await response.blob(),
+        format === "pdf"
+          ? "registro-calificaciones.pdf"
+          : `resultados.${format}`,
+      );
     } catch (e) {
       setMessage(errorText(e));
     } finally {
@@ -294,160 +395,348 @@ export function Results({ mode }: { mode: string }) {
     }
   }
   const filter = (key: keyof Filters, value: string | boolean) => {
+    if (key === "version") setVersionLabel("");
+    if (key === "student") setStudentLabel("");
     setFilters((f) => ({ ...f, [key]: value }));
     setPage(0);
   };
+  const resultId = review?.result.id;
+  useEffect(() => {
+    if (resultId) reviewPanelRef.current?.scrollIntoView({ block: "start" });
+  }, [resultId]);
+
+  const activePages = new Set(
+    review?.scans
+      .filter((scan) => scan.status !== "replaced")
+      .map((scan) => scan.page_number),
+  );
+  const pages = Array.from(
+    { length: review?.version.page_count ?? 0 },
+    (_, index) => index + 1,
+  );
+  const missingPages = pages.filter((number) => !activePages.has(number));
+  const pageInView = capturePage ?? review?.scans[0]?.page_number ?? pages[0];
+  const manualById = new Map(
+    review?.manual.map((entry) => [entry.question_id, entry]),
+  );
+  const questionById = new Map(
+    review?.version.questions.map((question) => [question.id, question]),
+  );
+  const questions = [...(review?.version.items ?? [])]
+    .sort((a, b) => a.label.localeCompare(b.label, "es", { numeric: true }))
+    .map((item) => {
+      const reading = itemReading(item, review?.scans ?? []);
+      const existing = manualById.get(item.questionId);
+      const capture = review?.scans.find(
+        (scan) => scan.page_number === item.page && scan.status !== "replaced",
+      );
+      return {
+        item,
+        reading,
+        existing,
+        capture,
+        question: questionById.get(item.questionId.split("#")[0]),
+        pending: reading.pending && !existing,
+        doubtful:
+          !existing &&
+          ["ambiguous", "multiple", "conflict"].includes(reading.state),
+        canEdit:
+          (reading.state !== "missing" && reading.state !== "conflict") ||
+          Boolean(existing),
+      };
+    });
+  const pendingQuestions = questions.filter((row) => row.pending);
+  const actionable = pendingQuestions.filter((row) => row.canEdit);
+  const visibleQuestions = questions.filter(
+    (row) =>
+      questionFilter === "all" ||
+      (questionFilter === "pending" && row.pending) ||
+      (questionFilter === "doubtful" && row.doubtful) ||
+      (questionFilter === "reviewed" && row.existing),
+  );
+  const visibleMissing = visibleQuestions.filter(
+    (row) => row.reading.state === "missing" && !row.existing,
+  );
+  const visibleReady = visibleQuestions.filter(
+    (row) => row.reading.state !== "missing" || row.existing,
+  );
+  const activeQuestionIndex = actionable.findIndex(
+    ({ item }) => item.questionId === editingQuestion,
+  );
+  function jumpToPending(direction: number) {
+    const index =
+      activeQuestionIndex === -1 ? 0 : activeQuestionIndex + direction;
+    const target = actionable[index];
+    if (!target) return;
+    setQuestionFilter("pending");
+    setEditingQuestion(target.item.questionId);
+    requestAnimationFrame(() => {
+      const row = document.getElementById("corregir-" + target.item.questionId);
+      row?.scrollIntoView({ block: "nearest" });
+      row
+        ?.querySelector<HTMLElement>("input, select, textarea")
+        ?.focus({ preventScroll: true });
+    });
+  }
+  function renderAnswer(row: (typeof questions)[number]) {
+    const { item, capture } = row;
+    const transcript =
+      capture && row.reading.state !== "conflict"
+        ? parseWrittenTranscript(capture.transcript).find(
+            (entry) => entry.questionId === item.questionId,
+          )
+        : undefined;
+    return (
+      <AnswerReview
+        key={review!.result.id + ":" + item.questionId}
+        draftScope={review!.result.id}
+        item={item}
+        question={row.question}
+        reading={row.reading}
+        existing={row.existing}
+        transcript={transcript}
+        editing={editingQuestion === item.questionId}
+        canEdit={row.canEdit}
+        busy={busy}
+        onEdit={() => setEditingQuestion(item.questionId)}
+        onSave={manual}
+        onClose={() => setEditingQuestion(null)}
+      />
+    );
+  }
+  const focusedReview = Boolean(review && mode === "correccion");
+  const selectedResult = filters.student
+    ? rows.find((row) => row.student_id === filters.student)
+    : undefined;
+  const selectedStudentName =
+    studentLabel ||
+    (selectedResult
+      ? `${selectedResult.students.last_names}, ${selectedResult.students.first_names}`
+      : "");
   return (
     <>
-      <Heading
-        title={
-          mode === "correccion"
-            ? "Revisión y corrección"
-            : mode === "reportes"
-              ? "Lo que nos dicen los resultados"
-              : "Resultados académicos"
-        }
-        description={
-          mode === "correccion"
-            ? "Confirma respuestas y asigna puntajes con criterio docente."
-            : "Notas guardadas y evidencia para acompañar el aprendizaje."
-        }
-      >
-        <div className="actions">
-          {["csv", "xlsx", "pdf"].map((f) => (
-            <button
-              className="secondary"
-              key={f}
-              disabled={busy}
-              onClick={() => exportReport(f)}
-            >
-              Descargar {f.toUpperCase()}
-            </button>
-          ))}
-        </div>
-      </Heading>
-      {message && (
+      {!focusedReview && (
+        <Heading
+          title={
+            mode === "correccion"
+              ? "Revisión y corrección"
+              : "Resultados y análisis"
+          }
+          description={
+            mode === "correccion"
+              ? "Confirma respuestas y asigna puntajes con criterio docente."
+              : "Notas guardadas y evidencia para acompañar el aprendizaje."
+          }
+        >
+          {mode !== "correccion" && (
+            <div className="actions">
+              {["csv", "xlsx", "pdf"].map((f) => (
+                <button
+                  className="secondary"
+                  key={f}
+                  disabled={busy || invalidDates}
+                  onClick={() => exportReport(f)}
+                >
+                  Descargar {f.toUpperCase()}
+                </button>
+              ))}
+            </div>
+          )}
+        </Heading>
+      )}
+      {message && !focusedReview && (
         <div role="status" className="notice">
           {message}
         </div>
       )}
-      <section className="card filters">
-        <div className="form-grid">
-          {[
-            ["area", "Área exacta"],
-            ["bimester", "Bimestre exacto"],
-            ["grade", "Grado exacto"],
-            ["section", "Sección exacta"],
-            ["student", "ID de alumno (perfil)"],
-            ["version", "ID de versión"],
-          ].map(([key, label]) => (
-            <label key={key}>
-              {label}
+      {!focusedReview && (
+        <section className="card filters" aria-label="Filtrar resultados">
+          <div className="result-filter-grid">
+            <div className="result-lookup">
+              <label>
+                Buscar evaluación
+                <input
+                  type="search"
+                  placeholder="Escribe el título de la evaluación"
+                  maxLength={200}
+                  value={examSearch}
+                  onChange={(event) => {
+                    setExamSearch(event.target.value);
+                    setVersionOptions([]);
+                    setVersionStatus("");
+                  }}
+                />
+              </label>
+              {examSearch.trim() &&
+                (versionOptions.length ? (
+                  <ul
+                    className="result-version-options"
+                    aria-label="Versiones encontradas"
+                  >
+                    {versionOptions.map((version) => (
+                      <li key={version.id}>
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() => {
+                            filter("version", version.id);
+                            setVersionLabel(
+                              `${version.exams.title} · ${version.label}`,
+                            );
+                            setExamSearch("");
+                          }}
+                        >
+                          <strong>{version.exams.title}</strong>
+                          <span>{version.label}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="muted" role="status">
+                    {versionStatus || "Buscando…"}
+                  </p>
+                ))}
+
+              {filters.version && (
+                <button
+                  type="button"
+                  className="text-button result-selection"
+                  onClick={() => filter("version", "")}
+                >
+                  {versionLabel || "Versión seleccionada"} · Quitar
+                </button>
+              )}
+            </div>
+            <div className="result-lookup">
+              <div className="result-student-field">
+                <label>
+                  Buscar alumno
+                  <input
+                    type="text"
+                    placeholder={
+                      filters.student
+                        ? "Filtro por alumno activo"
+                        : "Nombre o apellido"
+                    }
+                    maxLength={120}
+                    value={
+                      filters.student ? selectedStudentName : studentSearch
+                    }
+                    onFocus={(event) => {
+                      if (filters.student) event.target.select();
+                    }}
+                    onChange={(event) => {
+                      if (filters.student) filter("student", "");
+                      setStudentSearch(event.target.value);
+                      setStudentOptions([]);
+                      setStudentStatus("");
+                    }}
+                  />
+                </label>
+                {filters.student && (
+                  <button
+                    type="button"
+                    className="icon-button result-student-clear"
+                    aria-label="Quitar filtro de alumno"
+                    onClick={() => filter("student", "")}
+                  >
+                    <X size={17} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              {studentSearch.trim() &&
+                (studentOptions.length ? (
+                  <ul
+                    className="result-version-options"
+                    aria-label="Alumnos encontrados"
+                  >
+                    {studentOptions.map((candidate) => (
+                      <li key={candidate.id}>
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() => {
+                            filter("student", candidate.id);
+                            setStudentLabel(
+                              candidate.last_names +
+                                ", " +
+                                candidate.first_names,
+                            );
+                            setStudentSearch("");
+                          }}
+                        >
+                          <strong>
+                            {candidate.last_names}, {candidate.first_names}
+                          </strong>
+                          <span>
+                            {candidate.grade} · {candidate.section}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <small className="muted" role="status">
+                    {studentStatus || "Buscando…"}
+                  </small>
+                ))}
+            </div>
+            <label>
+              Escaneado desde
               <input
-                value={String(filters[key as keyof Filters])}
-                onChange={(e) => filter(key as keyof Filters, e.target.value)}
+                type="date"
+                value={filters.from}
+                max={filters.until || undefined}
+                onChange={(event) => filter("from", event.target.value)}
               />
             </label>
-          ))}
-          <label>
-            Escaneado desde
-            <input
-              type="date"
-              value={filters.from}
-              onChange={(e) => filter("from", e.target.value)}
-            />
-          </label>
-          <label>
-            Escaneado hasta
-            <input
-              type="date"
-              value={filters.until}
-              onChange={(e) => filter("until", e.target.value)}
-            />
-          </label>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={filters.pending}
-              onChange={(e) => filter("pending", e.target.checked)}
-            />
-            Solo pendientes
-          </label>
-        </div>
-      </section>
-      {mode === "reportes" && summary && (
-        <>
-          <section className="stat-grid">
-            {[
-              ["Promedio", summary.average?.toFixed(2) ?? "—"],
-              [
-                "Máxima / mínima",
-                `${summary.maximum?.toFixed(2) ?? "—"} / ${summary.minimum?.toFixed(2) ?? "—"}`,
-              ],
-              ["Aprobados (≥ 11)", summary.passed],
-              ["Pendientes", summary.pending],
-            ].map(([l, v]) => (
-              <article className="stat-card" key={l}>
-                <span>{l}</span>
-                <strong>{v}</strong>
-              </article>
-            ))}
-          </section>
-          <div className="dashboard-grid">
-            <section className="card">
-              <h2>Áreas por reforzar</h2>
-              <p className="muted">
-                Promedios de resultados confirmados, de menor a mayor.
-              </p>
-              {summary.courses.map((c) => (
-                <div className="metric-row" key={c.area}>
-                  <strong>{c.area || "Sin área"}</strong>
-                  <span>
-                    {Number(c.average).toFixed(2)} · {c.count} resultados
-                  </span>
-                </div>
-              ))}
-            </section>
-            <section className="card">
-              <h2>Avance por tema</h2>
-              <p className="muted">
-                Porcentaje del puntaje revisado. Se excluyen lecturas ambiguas
-                sin revisión.
-              </p>
-              {[...summary.topics]
-                .sort((a, b) => a.percentage - b.percentage)
-                .map((t) => (
-                  <div className="topic" key={t.topic}>
-                    <div>
-                      <strong>{t.topic}</strong>
-                      <span>{Number(t.percentage).toFixed(1)} %</span>
-                    </div>
-                    <progress value={Number(t.percentage)} max={100} />
-                  </div>
-                ))}
-            </section>
+            <label>
+              Escaneado hasta
+              <input
+                type="date"
+                value={filters.until}
+                min={filters.from || undefined}
+                onChange={(event) => filter("until", event.target.value)}
+              />
+            </label>
           </div>
-          <section className="card">
-            <h2>Distribución de notas confirmadas</h2>
-            {summary.distribution?.map((d) => (
-              <div className="metric-row" key={d.label}>
-                <span>
-                  {d.label === 4
-                    ? "100 %"
-                    : `${d.label * 25}–${(d.label + 1) * 25} % de la escala`}
-                </span>
-                <strong>{d.count}</strong>
-              </div>
-            )) ?? <p>Aún no hay notas confirmadas.</p>}
-            <small>
-              Los filtros de esta página también se aplican a las exportaciones.
-            </small>
-          </section>
-        </>
+          {invalidDates && (
+            <p className="error" role="alert">
+              La fecha final debe ser igual o posterior a la inicial.
+            </p>
+          )}
+          {(filters.version ||
+            filters.student ||
+            filters.from ||
+            filters.until ||
+            examSearch ||
+            studentSearch) && (
+            <button
+              type="button"
+              className="text-button result-clear"
+              onClick={() => {
+                setFilters({ ...emptyFilters, owner: ownerId });
+                setPage(0);
+                setExamSearch("");
+                setVersionLabel("");
+                setStudentSearch("");
+                setStudentLabel("");
+                setStudentOptions([]);
+                setVersionOptions([]);
+              }}
+            >
+              Limpiar filtros
+            </button>
+          )}
+        </section>
+      )}
+      {mode !== "correccion" && summary && (
+        <ResultsAnalytics summary={summary} />
       )}
       {review && (
-        <section className="card review">
-          <div className="section-title">
+        <section className="card review correction-panel" ref={reviewPanelRef}>
+          <header className="correction-header">
             <div>
               <h2>
                 {review.result.students.last_names},{" "}
@@ -456,440 +745,371 @@ export function Results({ mode }: { mode: string }) {
               <p>
                 {review.result.versions.exams.title} · {review.version.label}
               </p>
-              <p>
-                Nota {Number(review.result.grade).toFixed(2)} ·{" "}
-                {review.result.pending
-                  ? `${review.result.pending} ${review.result.pending === 1 ? "pendiente" : "pendientes"}`
-                  : "Confirmada"}
-              </p>
             </div>
+            <p className="correction-grade">
+              <strong>Nota {Number(review.result.grade).toFixed(2)}</strong> ·{" "}
+              {review.result.pending
+                ? `${review.result.pending} ${review.result.pending === 1 ? "pendiente" : "pendientes"}`
+                : "Confirmada"}
+            </p>
             <button
-              className="secondary"
+              type="button"
+              className="text-button"
               disabled={busy}
               onClick={() => {
                 setReview(null);
-                setOpenSheets({});
+                setLocation(null);
+                setEditingQuestion(null);
+                setCapturePage(null);
+                setQuestionFilter("all");
+                setMessage("");
               }}
             >
               Cerrar revisión
             </button>
-          </div>
-          <h3>1. Hojas del alumno</h3>
-          <p>
-            Abre la imagen para compararla con las respuestas. Las lecturas
-            dudosas y las respuestas escritas necesitan revisión.
-          </p>
-          <p className="muted">
-            Elegir una página sustituye todas las otras capturas activas de esa
-            misma página. Las revisiones docentes se conservan.
-          </p>
-          {review.scans.map((scan) => (
-            <details
-              key={scan.id}
-              id={`evidencia-${scan.id}`}
-              className="scan-review"
-              onToggle={(e) => {
-                const isOpen = e.currentTarget.open;
-                setOpenSheets((sheets) => ({ ...sheets, [scan.id]: isOpen }));
-              }}
-            >
-              <summary>
-                Página {scan.page_number} ·{" "}
-                {scan.status === "ambiguous"
-                  ? "Con pendientes"
-                  : (readingLabels[scan.status] ??
-                    "Pendiente de revisión")}{" "}
-                · {new Date(scan.created_at).toLocaleString("es-PE")}
-              </summary>
-              {scan.warning && <p className="notice">{scan.warning}</p>}
-              {scan.attachments.length ? (
-                scan.attachments.map((a) => (
-                  <div key={a.id}>
-                    <label className="check">
-                      <input
-                        type="checkbox"
-                        checked={selected.includes(a.id)}
-                        onChange={(e) =>
-                          setSelected(
-                            e.target.checked
-                              ? [...selected, a.id]
-                              : selected.filter((v) => v !== a.id),
-                          )
-                        }
-                      />
-                      Seleccionar imagen para eliminar
-                    </label>
-                    <PrivateImage
-                      bucket="scans"
-                      path={a.path}
-                      thumbnail={a.thumbnail_path}
-                      autoLoad={openSheets[scan.id]}
-                    />
-                  </div>
-                ))
-              ) : (
-                <p className="muted">
-                  Imagen no disponible. La información académica está
-                  conservada.
-                </p>
-              )}
-              {parseWrittenTranscript(scan.transcript).length > 0 ? (
-                <p className="muted">
-                  La transcripción de esta hoja se revisa por pregunta en
-                  «Respuestas y puntajes».
-                </p>
-              ) : (
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (busy) return;
-                    const text = String(
-                      new FormData(e.currentTarget).get("transcript") ?? "",
-                    );
-                    setBusy(true);
-                    try {
-                      await saveTranscript(scan.id, text);
-                      await open(review.result);
-                      setMessage("Transcripción guardada.");
-                    } catch (error) {
-                      setMessage(errorText(error));
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  <label>
-                    Transcripción general de la hoja
-                    <textarea
-                      key={scan.transcript}
-                      name="transcript"
-                      rows={5}
-                      defaultValue={scan.transcript}
-                    />
-                  </label>
-                  <button className="secondary" disabled={busy}>
-                    Guardar transcripción
-                  </button>
-                </form>
-              )}
-              {scan.status !== "replaced" &&
-                scan.attachments.length > 0 &&
-                review.version.items.some(
-                  (i) =>
-                    i.page === scan.page_number && i.type === "openResponse",
-                ) && (
-                  <button
-                    className="secondary"
-                    disabled={busy}
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        setMessage(
-                          "Preparando la lectura local del manuscrito…",
-                        );
-                        const { data, error } = await browserClient()
-                          .storage.from("scans")
-                          .download(scan.attachments[0].path);
-                        if (error) throw error;
-                        const detected = await recognize(
-                          new File([data], "respuesta.jpg", {
-                            type: "image/jpeg",
-                          }),
-                          review.version,
-                          scan.page_number,
-                          true,
-                          false,
-                        );
-                        if (!detected.ok) throw Error(detected.error);
-                        if (detected.page !== scan.page_number)
-                          throw Error(
-                            "El QR indica otra página. Revisa la asignación.",
-                          );
-                        if (!detected.written?.length)
-                          throw Error(
-                            detected.writtenWarning ||
-                              detected.warning ||
-                              "No se pudo ubicar el área de respuesta. Revisa los cuatro marcadores de la hoja.",
-                          );
-                        const { recognizeHandwriting } =
-                          await import("@/lib/handwriting-client");
-                        const answers = await recognizeHandwriting(
-                          detected.written,
-                          setMessage,
-                        );
-                        await saveTranscript(
-                          scan.id,
-                          JSON.stringify({
-                            format: "cramer-written-v1",
-                            answers,
-                          }),
-                        );
-                        await open(review.result);
-                        setMessage(
-                          "Texto propuesto listo para revisar. Los puntajes confirmados se conservan.",
-                        );
-                      } catch (error) {
-                        setMessage(errorText(error));
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  >
-                    {scan.transcript
-                      ? "Volver a leer escritura (reemplaza transcripción)"
-                      : "Leer escritura a mano en este dispositivo"}
-                  </button>
-                )}
-              {scan.attachments.length > 0 && (
-                <button
-                  className="secondary"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      const { data, error } = await browserClient()
-                        .storage.from("scans")
-                        .download(scan.attachments[0].path);
-                      if (error) throw error;
-                      const result = await recognize(
-                        new File([data], "revision.jpg", {
-                          type: "image/jpeg",
-                        }),
-                        review.version,
-                        scan.page_number,
-                        false,
-                        false,
-                      );
-                      if (!result.ok) throw Error(result.error);
-                      if (result.page !== scan.page_number)
-                        throw Error(
-                          "El QR indica otra página. Revisa la asignación.",
-                        );
-                      const { error: re } = await browserClient().rpc(
-                        "reprocess_scan",
-                        {
-                          p_scan: scan.id,
-                          p_answers: result.answers,
-                          p_warning: result.warning,
-                        },
-                      );
-                      if (re) throw re;
-                      await open(review.result);
-                      await load();
-                      setMessage(
-                        "Reprocesado desde copia guardada; revisiones docentes conservadas.",
-                      );
-                    } catch (e) {
-                      setMessage(errorText(e));
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  Reprocesar copia guardada
-                </button>
-              )}
-              <h4>Lecturas de esta captura</h4>
-              {scan.answers.map((a) => (
-                <div className="metric-row" key={a.question_id}>
-                  <span>
-                    Pregunta{" "}
-                    {review.version.items.find(
-                      (i) => i.questionId === a.question_id,
-                    )?.label ?? a.question_id}
-                  </span>
-                  <span>
-                    {a.selected === null
-                      ? "Sin selección"
-                      : optionLabel(
-                          review.version.items.find(
-                            (i) => i.questionId === a.question_id,
-                          ),
-                          a.selected,
-                        )}{" "}
-                    · {readingLabels[a.status] ?? "Revisar lectura"}
-                  </span>
-                </div>
-              ))}
-              <button
-                className="secondary"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    const { error } = await browserClient().rpc(
-                      "resolve_scan",
-                      { p_scan: scan.id },
-                    );
-                    if (error) throw error;
-                    await open(review.result);
-                    await load();
-                  } catch (e) {
-                    setMessage(errorText(e));
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                Usar esta captura para la página {scan.page_number}
-              </button>
-            </details>
-          ))}
-          {selected.length > 0 && (
-            <button className="danger" disabled={busy} onClick={removeImages}>
-              {selected.length === 1
-                ? "Eliminar la imagen seleccionada"
-                : `Eliminar ${selected.length} imágenes seleccionadas`}
-            </button>
+          </header>
+          {focusedReview && message && (
+            <p className="notice correction-feedback" role="status">
+              {message}
+            </p>
           )}
-          <h3>2. Respuestas y puntajes</h3>
-          <p>
-            Compara la respuesta detectada con la correcta. Usa «Rectificar»
-            para cambiar una lectura o asignar un puntaje parcial.
-          </p>
-          {[...review.version.items]
-            .sort((a, b) =>
-              a.label.localeCompare(b.label, "es", { numeric: true }),
-            )
-            .map((item) => {
-              const existing = review.manual.find(
-                (m) => m.question_id === item.questionId,
-              );
-              const question = review.version.questions.find(
-                (q) => q.id === item.questionId.split("#")[0],
-              );
-              const captures = review.scans.filter(
-                (s) => s.status !== "replaced" && s.page_number === item.page,
-              );
-              const capture = captures.length === 1 ? captures[0] : undefined;
-              const transcript =
-                capture &&
-                parseWrittenTranscript(capture.transcript).find(
-                  (t) => t.questionId === item.questionId,
-                );
-              return (
-                <AnswerReview
-                  key={`${review.result.id}-${item.questionId}-${review.result.updated_at}-${capture?.id}-${transcript?.text ?? ""}`}
-                  item={item}
-                  question={question}
-                  scans={review.scans}
-                  existing={existing}
-                  transcript={transcript}
-                  evidenceId={
-                    capture?.attachments.length
-                      ? `evidencia-${capture.id}`
-                      : undefined
-                  }
-                  busy={busy}
-                  onSave={manual}
-                />
-              );
-            })}
-        </section>
-      )}
-      <section className="card">
-        <div className="section-title">
-          <h2>{count} resultados</h2>
-          <button className="text-button" onClick={() => load()}>
-            Actualizar
-          </button>
-        </div>
-        {!rows.length ? (
-          <Empty text="Los resultados aparecerán después de guardar el primer escaneo." />
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Alumno</th>
-                  <th>Evaluación</th>
-                  <th>Puntaje</th>
-                  <th>Nota</th>
-                  <th>Estado</th>
-                  <th>Acciones</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => (
-                  <tr key={r.id}>
-                    <td>
-                      <strong>
-                        {r.students.last_names}, {r.students.first_names}
-                      </strong>
-                      <small>
-                        {r.students.grade} · {r.students.section}
-                      </small>
-                      <button
-                        className="text-button"
-                        onClick={() => filter("student", r.student_id)}
-                      >
-                        Ver perfil
-                      </button>
-                    </td>
-                    <td>
-                      {r.versions.exams.title}
-                      <small>
-                        {r.versions.label} · {r.versions.exams.area}
-                      </small>
-                    </td>
-                    <td>
-                      {(
-                        Number(r.automatic_score) + Number(r.manual_score)
-                      ).toFixed(2)}{" "}
-                      / {Number(r.maximum_score).toFixed(2)}
-                    </td>
-                    <td>
-                      <strong className="grade">
-                        {Number(r.grade).toFixed(2)}
-                      </strong>
-                    </td>
-                    <td>
-                      <span className={`badge ${r.pending ? "warning" : ""}`}>
-                        {r.pending ? `${r.pending} pendientes` : "Confirmado"}
-                      </span>
-                    </td>
-                    <td>
-                      <button
-                        className="secondary"
-                        disabled={busy}
-                        onClick={async () => {
-                          setOpenSheets({});
-                          setBusy(true);
-                          try {
-                            await open(r);
-                          } finally {
-                            setBusy(false);
-                          }
-                        }}
-                      >
-                        Revisar
-                      </button>
-                      {r.owner_id === ownerId && (
-                        <button
-                          type="button"
-                          className="danger"
-                          disabled={busy}
-                          onClick={() => {
-                            setResultToDelete(r);
-                            deleteDialogRef.current?.showModal();
+          {missingPages.length > 0 && (
+            <p className="notice correction-feedback" role="status">
+              <strong>
+                {missingPages.length === 1
+                  ? "Falta la página"
+                  : "Faltan las páginas"}{" "}
+                {missingPages.join(", ")}.
+              </strong>{" "}
+              Sus preguntas quedan pendientes.
+            </p>
+          )}
+          <div className="correction-layout">
+            {review.scans.length > 0 && (
+              <details className="correction-captures">
+                <summary>
+                  Lecturas por página · {activePages.size} de {pages.length}{" "}
+                  procesadas
+                </summary>
+                <label className="correction-page-select">
+                  Página
+                  <select
+                    value={pageInView}
+                    onChange={(event) =>
+                      setCapturePage(Number(event.target.value))
+                    }
+                  >
+                    {pages.map((pageNumber) => (
+                      <option key={pageNumber} value={pageNumber}>
+                        {pageNumber}
+                        {activePages.has(pageNumber)
+                          ? " · Procesada"
+                          : " · Falta"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {review.scans
+                  .filter((scan) => scan.page_number === pageInView)
+                  .map((scan) => (
+                    <details key={scan.id} className="correction-reading">
+                      <summary>
+                        {readingLabels[scan.status] ?? "Lectura disponible"} ·{" "}
+                        {new Date(scan.created_at).toLocaleString("es-PE")}
+                      </summary>
+                      {scan.warning && <p className="muted">{scan.warning}</p>}
+                      {scan.answers.map((answer) => {
+                        const item = review.version.items.find(
+                          (entry) => entry.questionId === answer.question_id,
+                        );
+                        return (
+                          <div className="metric-row" key={answer.question_id}>
+                            <span>
+                              Pregunta {item?.label ?? answer.question_id}
+                            </span>
+                            <span>
+                              {answer.selected == null
+                                ? "Sin selección"
+                                : optionLabel(item, answer.selected)}{" "}
+                              · {readingLabels[answer.status]}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      {parseWrittenTranscript(scan.transcript).length === 0 && (
+                        <form
+                          onSubmit={async (event) => {
+                            event.preventDefault();
+                            if (busy) return;
+                            const value = String(
+                              new FormData(event.currentTarget).get(
+                                "transcript",
+                              ) ?? "",
+                            );
+                            setBusy(true);
+                            try {
+                              await saveTranscript(scan.id, value);
+                              setTranscriptDrafts((drafts) => {
+                                const next = { ...drafts };
+                                delete next[scan.id];
+                                return next;
+                              });
+                              await open(review.result);
+                              setMessage("Transcripción guardada.");
+                            } catch (error) {
+                              setMessage(errorText(error));
+                            } finally {
+                              setBusy(false);
+                            }
                           }}
                         >
-                          Eliminar
+                          <label>
+                            Transcripción de la página
+                            <textarea
+                              name="transcript"
+                              rows={2}
+                              value={
+                                transcriptDrafts[scan.id] ?? scan.transcript
+                              }
+                              onChange={(event) =>
+                                setTranscriptDrafts((drafts) => ({
+                                  ...drafts,
+                                  [scan.id]: event.target.value,
+                                }))
+                              }
+                            />
+                          </label>
+                          <button
+                            type="submit"
+                            className="secondary"
+                            disabled={busy}
+                          >
+                            Guardar transcripción
+                          </button>
+                        </form>
+                      )}
+                      {(scan.status === "replaced" ||
+                        review.scans.filter(
+                          (entry) =>
+                            entry.page_number === scan.page_number &&
+                            entry.status !== "replaced",
+                        ).length > 1) && (
+                        <button
+                          className="secondary"
+                          type="button"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              const { error } = await browserClient().rpc(
+                                "resolve_scan",
+                                { p_scan: scan.id },
+                              );
+                              if (error) throw error;
+                              await open(review.result);
+                              await load();
+                              setMessage("Lectura seleccionada.");
+                            } catch (error) {
+                              setMessage(errorText(error));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          Usar esta lectura
                         </button>
                       )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </details>
+                  ))}
+              </details>
+            )}
+            <div className="correction-questions">
+              <div className="correction-question-tools">
+                <div
+                  className="correction-filters"
+                  role="group"
+                  aria-label="Filtrar preguntas"
+                >
+                  {(
+                    [
+                      ["all", "Todas", questions.length],
+                      ["pending", "Pendientes", pendingQuestions.length],
+                      [
+                        "doubtful",
+                        "Dudosas",
+                        questions.filter((row) => row.doubtful).length,
+                      ],
+                      ["reviewed", "Revisadas", manualById.size],
+                    ] as const
+                  ).map(([value, label, count]) => (
+                    <button
+                      type="button"
+                      key={value}
+                      className="secondary"
+                      aria-pressed={questionFilter === value}
+                      onClick={() => setQuestionFilter(value)}
+                    >
+                      {label} <span>{count}</span>
+                    </button>
+                  ))}
+                </div>
+                {!!actionable.length && (
+                  <div
+                    className="correction-navigation"
+                    role="group"
+                    aria-label="Navegar pendientes"
+                  >
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={busy || activeQuestionIndex <= 0}
+                      onClick={() => jumpToPending(-1)}
+                    >
+                      Anterior
+                    </button>
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={
+                        busy || activeQuestionIndex === actionable.length - 1
+                      }
+                      onClick={() => jumpToPending(1)}
+                    >
+                      Siguiente pendiente
+                    </button>
+                  </div>
+                )}
+              </div>
+              {visibleReady.map(renderAnswer)}
+              {missingPages.map((pageNumber) => {
+                const group = visibleMissing.filter(
+                  (row) => row.item.page === pageNumber,
+                );
+                return group.length ? (
+                  <details key={pageNumber} className="correction-missing">
+                    <summary>
+                      Página {pageNumber} · {group.length}{" "}
+                      {group.length === 1
+                        ? "pregunta pendiente"
+                        : "preguntas pendientes"}
+                    </summary>
+                    {group.map(renderAnswer)}
+                  </details>
+                ) : null;
+              })}
+              {!visibleQuestions.length && (
+                <p className="muted">No hay preguntas con este filtro.</p>
+              )}
+            </div>
           </div>
-        )}
-        <Pager page={page} count={count} setPage={setPage} />
-        <p className="muted">
-          Las notas pendientes son provisionales y se excluyen de los promedios
-          confirmados.
-        </p>
-      </section>
+        </section>
+      )}
+      {!focusedReview && (
+        <section id="detalle-resultados" className="card">
+          <div className="section-title">
+            <h2>{count} resultados</h2>
+            <button className="text-button" onClick={() => load()}>
+              Actualizar
+            </button>
+          </div>
+          {!rows.length ? (
+            <Empty text="Los resultados aparecerán después de guardar el primer escaneo." />
+          ) : (
+            <div className="table-wrap">
+              <table className="result-detail-table">
+                <thead>
+                  <tr>
+                    <th>Alumno</th>
+                    {mode === "correccion" && <th>Grado y sección</th>}
+                    <th>Evaluación</th>
+                    <th>Puntaje</th>
+                    <th>Nota</th>
+                    <th>Estado</th>
+                    <th>Acciones</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.id} data-result-id={r.id}>
+                      <td>
+                        <strong>
+                          {r.students.last_names}, {r.students.first_names}
+                        </strong>
+                        {mode !== "correccion" && (
+                          <small>
+                            {r.students.grade} · {r.students.section}
+                          </small>
+                        )}
+                      </td>
+                      {mode === "correccion" && (
+                        <td>
+                          {[r.students.grade, r.students.section]
+                            .filter(Boolean)
+                            .join(" · ") || "—"}
+                        </td>
+                      )}
+                      <td>
+                        {r.versions.exams.title}
+                        {mode !== "correccion" && (
+                          <small>
+                            {r.versions.label} · {r.versions.exams.area}
+                          </small>
+                        )}
+                      </td>
+                      <td>
+                        {(
+                          Number(r.automatic_score) + Number(r.manual_score)
+                        ).toFixed(2)}{" "}
+                        / {Number(r.maximum_score).toFixed(2)}
+                      </td>
+                      <td>{Number(r.grade).toFixed(2)}</td>
+                      <td>
+                        {r.pending
+                          ? `${r.pending} ${r.pending === 1 ? "pendiente" : "pendientes"}`
+                          : "Confirmado"}
+                      </td>
+                      <td>
+                        <button
+                          className="secondary"
+                          disabled={busy}
+                          onClick={async () => {
+                            setQuestionFilter("all");
+                            setEditingQuestion(null);
+                            setCapturePage(null);
+                            setMessage("");
+                            setBusy(true);
+                            try {
+                              await open(r);
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          Revisar
+                        </button>
+                        {r.owner_id === ownerId && (
+                          <button
+                            type="button"
+                            className="danger"
+                            disabled={busy}
+                            onClick={() => {
+                              setResultToDelete(r);
+                              deleteDialogRef.current?.showModal();
+                            }}
+                          >
+                            Eliminar
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <Pager page={page} count={count} setPage={setPage} />
+        </section>
+      )}
       <DeleteConfirmation
         dialogRef={deleteDialogRef}
         title="Eliminar resultado"

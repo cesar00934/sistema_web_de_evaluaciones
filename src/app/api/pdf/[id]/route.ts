@@ -41,20 +41,31 @@ export async function GET(
       if (error) throw error;
       exam = data;
     }
-    const { data: settings } = await db
-      .from("settings")
-      .select("institution,preferences")
-      .eq("owner_id", owner)
-      .maybeSingle();
-    if (exam.teacher_id && !exam.settings.teacherName) {
-      const { data } = await db
-        .from("teachers")
-        .select("name")
-        .eq("owner_id", owner)
-        .eq("id", exam.teacher_id)
-        .maybeSingle();
-      exam.settings = { ...exam.settings, teacherName: data?.name ?? "" };
-    }
+    const [settingsResult, teacherResult] = await Promise.all([
+      exam.settings.institutional == null || exam.settings.institution == null
+        ? db
+            .from("settings")
+            .select("institution,preferences")
+            .eq("owner_id", owner)
+            .maybeSingle()
+        : null,
+      exam.teacher_id &&
+      (exam.settings.teacherName == null ||
+        (!v.exam_snapshot && !exam.settings.teacherName))
+        ? db
+            .from("teachers")
+            .select("name")
+            .eq("owner_id", owner)
+            .eq("id", exam.teacher_id)
+            .maybeSingle()
+        : null,
+    ]);
+    const settings = settingsResult?.data;
+    if (teacherResult)
+      exam.settings = {
+        ...exam.settings,
+        teacherName: teacherResult.data?.name ?? "",
+      };
     exam.settings = {
       ...exam.settings,
       institutional: exam.settings.institutional ?? settings?.preferences ?? {},
@@ -70,7 +81,9 @@ export async function GET(
     );
     return pdfResponse(
       bytes,
-      mode === "sheet" ? "evaluacion-cramer-con-omr.pdf" : "evaluacion-cramer.pdf",
+      mode === "sheet"
+        ? "evaluacion-cramer-con-omr.pdf"
+        : "evaluacion-cramer.pdf",
     );
   } catch (e) {
     return NextResponse.json(
