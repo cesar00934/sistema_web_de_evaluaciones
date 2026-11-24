@@ -38,6 +38,7 @@ export function Shell({
 }) {
   const path = usePathname(),
     [open, setOpen] = useState(false);
+  const [prefetchSlug, setPrefetchSlug] = useState<string | null>(null);
   const { error: catalogError } = useCatalog(false);
   const [logoutPending, setLogoutPending] = useState(false);
   const [logoutError, setLogoutError] = useState("");
@@ -126,7 +127,9 @@ export function Shell({
         <nav aria-label="Navegación principal">
           {links.map(([slug, label, Icon]) => (
             <Link
-              prefetch={false}
+              prefetch={prefetchSlug === slug ? null : false}
+              onMouseEnter={() => setPrefetchSlug(slug)}
+              onFocus={() => setPrefetchSlug(slug)}
               key={slug}
               href={`/sistema${slug ? `/${slug}` : ""}`}
               onClick={() => setOpen(false)}
