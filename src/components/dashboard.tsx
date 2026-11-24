@@ -81,7 +81,7 @@ export function Dashboard() {
         title="Resumen académico"
         description="Evaluaciones, resultados confirmados y trabajo pendiente."
       >
-        <Link className="button" href="/sistema/examenes">
+        <Link className="button" prefetch={false} href="/sistema/examenes">
           + Crear evaluación
         </Link>
       </Heading>
@@ -120,7 +120,11 @@ export function Dashboard() {
         <section className="card">
           <div className="section-title">
             <h2>Estado de los resultados</h2>
-            <Link href="/sistema/resultados" className="text-link">
+            <Link
+              prefetch={false}
+              href="/sistema/resultados"
+              className="text-link"
+            >
               Ver reportes ↗
             </Link>
           </div>
@@ -154,7 +158,11 @@ export function Dashboard() {
         <section className="card">
           <div className="section-title">
             <h2>Evaluaciones recientes</h2>
-            <Link href="/sistema/examenes" className="text-link">
+            <Link
+              prefetch={false}
+              href="/sistema/examenes"
+              className="text-link"
+            >
               Ver todas ↗
             </Link>
           </div>
@@ -162,7 +170,12 @@ export function Dashboard() {
             <Empty text="Crea tu primera evaluación con preguntas del banco." />
           ) : (
             recent.map((e) => (
-              <Link className="recent-row" key={e.id} href="/sistema/examenes">
+              <Link
+                className="recent-row"
+                key={e.id}
+                prefetch={false}
+                href="/sistema/examenes"
+              >
                 <span className="file-icon">
                   <FileText size={21} />
                 </span>
@@ -204,6 +217,7 @@ export function Dashboard() {
             return (
               <Link
                 className="quick-link"
+                prefetch={false}
                 href={String(href)}
                 key={String(href)}
               >

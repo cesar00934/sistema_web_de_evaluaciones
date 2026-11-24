@@ -126,6 +126,7 @@ export function Shell({
         <nav aria-label="Navegación principal">
           {links.map(([slug, label, Icon]) => (
             <Link
+              prefetch={false}
               key={slug}
               href={`/sistema${slug ? `/${slug}` : ""}`}
               onClick={() => setOpen(false)}
