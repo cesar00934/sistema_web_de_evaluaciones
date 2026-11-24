@@ -18,6 +18,7 @@ import {
 import { browserClient } from "@/lib/supabase/client";
 import { useCatalog } from "./catalog";
 import { useWorkspace } from "./workspace-context";
+const sessionCheckInterval = 60_000;
 const links = [
   ["", "Inicio", LayoutDashboard],
   ["alumnos", "Alumnos", Users],
@@ -38,7 +39,6 @@ export function Shell({
 }) {
   const path = usePathname(),
     [open, setOpen] = useState(false);
-  const [prefetchSlug, setPrefetchSlug] = useState<string | null>(null);
   const { error: catalogError } = useCatalog(false);
   const [logoutPending, setLogoutPending] = useState(false);
   const [logoutError, setLogoutError] = useState("");
@@ -46,25 +46,51 @@ export function Shell({
   useEffect(() => {
     const db = browserClient();
     let checking = false;
-    let disposed = false;
+    let timer: number | undefined;
+    const controller = new AbortController();
+    let nextCheckAt = Date.now() + sessionCheckInterval;
     async function checkSession() {
-      if (checking || document.visibilityState !== "visible") return;
+      if (
+        checking ||
+        document.visibilityState !== "visible" ||
+        Date.now() < nextCheckAt
+      )
+        return scheduleCheck();
       checking = true;
+      nextCheckAt = Date.now() + sessionCheckInterval;
       try {
-        const { data, error, status } = await db.rpc("account_is_active");
-        if (!disposed && (status === 401 || (!error && data === false)))
+        const { data, error, status } = await db
+          .rpc("account_is_active")
+          .abortSignal(controller.signal);
+        if (
+          !controller.signal.aborted &&
+          (status === 401 || (!error && data === false))
+        )
           window.location.replace("/login");
       } finally {
         checking = false;
+        scheduleCheck();
       }
     }
-    const timer = window.setInterval(() => void checkSession(), 60_000);
-    const onVisibility = () => void checkSession();
-    document.addEventListener("visibilitychange", onVisibility);
+    function scheduleCheck() {
+      window.clearTimeout(timer);
+      if (
+        controller.signal.aborted ||
+        checking ||
+        document.visibilityState !== "visible"
+      )
+        return;
+      timer = window.setTimeout(
+        () => void checkSession(),
+        Math.max(0, nextCheckAt - Date.now()),
+      );
+    }
+    scheduleCheck();
+    document.addEventListener("visibilitychange", scheduleCheck);
     return () => {
-      disposed = true;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      controller.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", scheduleCheck);
     };
   }, []);
   useEffect(() => {
@@ -127,9 +153,7 @@ export function Shell({
         <nav aria-label="Navegación principal">
           {links.map(([slug, label, Icon]) => (
             <Link
-              prefetch={prefetchSlug === slug ? null : false}
-              onMouseEnter={() => setPrefetchSlug(slug)}
-              onFocus={() => setPrefetchSlug(slug)}
+              prefetch={false}
               key={slug}
               href={`/sistema${slug ? `/${slug}` : ""}`}
               onClick={() => setOpen(false)}

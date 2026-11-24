@@ -88,13 +88,15 @@ export function useRows<T>(
   ascending = true,
 ) {
   const { id: ownerId } = useWorkspace();
-  const latestRequestRef = useRef(0);
+  const pendingRequest = useRef<AbortController | null>(null);
   const [rows, setRows] = useState<T[]>([]),
     [count, setCount] = useState(0),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true);
   const load = useCallback(async () => {
-    const request = ++latestRequestRef.current;
+    pendingRequest.current?.abort();
+    const request = new AbortController();
+    pendingRequest.current = request;
     setLoading(true);
     let query = browserClient()
       .from(table)
@@ -109,8 +111,9 @@ export function useRows<T>(
         searchColumn,
         `%${filter.replaceAll("%", "").replaceAll("_", "")}%`,
       );
-    const { data, error, count } = await query;
-    if (request !== latestRequestRef.current) return;
+    const { data, error, count } = await query.abortSignal(request.signal);
+    if (request.signal.aborted) return;
+    pendingRequest.current = null;
     if (error) setError(error.message);
     else {
       setRows((data ?? []) as T[]);
@@ -118,18 +121,23 @@ export function useRows<T>(
       setError("");
     }
     setLoading(false);
-  }, [table, columns, filter, searchColumn, page, order, ownerId, onlyWhenNull, pageSize, ascending]);
+  }, [
+    table,
+    columns,
+    filter,
+    searchColumn,
+    page,
+    order,
+    ownerId,
+    onlyWhenNull,
+    pageSize,
+    ascending,
+  ]);
   useEffect(() => {
-    let active = true;
-    const t = setTimeout(
-      () => {
-        if (active) void load();
-      },
-      filter ? 250 : 0,
-    );
+    const t = setTimeout(() => void load(), filter ? 250 : 0);
     return () => {
-      active = false;
       clearTimeout(t);
+      pendingRequest.current?.abort();
     };
   }, [filter, load]);
   return { rows, count, error, loading, load };

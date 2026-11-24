@@ -28,7 +28,7 @@ export function QuestionBank() {
     [questionToDelete, setQuestionToDelete] = useState<Question | null>(null),
     [deleting, setDeleting] = useState(false),
     [message, setMessage] = useState("");
-  const { reload, save } = useCatalog();
+  const { reload, save } = useCatalog(editing !== null);
   const { rows, count, error, loading, load } = useRows<{
     id: string;
     prompt: string;

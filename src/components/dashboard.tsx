@@ -40,28 +40,34 @@ export function Dashboard() {
     >([]),
     [error, setError] = useState("");
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     async function load() {
       try {
         const db = browserClient();
         const [summary, students, exams, recent] = await Promise.all([
-          db.rpc("academic_summary"),
+          db.rpc("academic_summary").abortSignal(signal),
           db
             .from("students")
             .select("id", { count: "exact", head: true })
-            .eq("owner_id", ownerId),
+            .eq("owner_id", ownerId)
+            .abortSignal(signal),
           db
             .from("exams")
             .select("id", { count: "exact", head: true })
             .eq("owner_id", ownerId)
-            .is("archived_at", null),
+            .is("archived_at", null)
+            .abortSignal(signal),
           db
             .from("exams")
             .select("id,title,area,grade,bimester")
             .eq("owner_id", ownerId)
             .is("archived_at", null)
             .order("created_at", { ascending: false })
-            .limit(5),
+            .limit(5)
+            .abortSignal(signal),
         ]);
+        if (signal.aborted) return;
         for (const result of [summary, students, exams, recent])
           if (result.error) throw result.error;
         setStats(summary.data);
@@ -69,10 +75,11 @@ export function Dashboard() {
         setExams(exams.count ?? 0);
         setRecent(recent.data ?? []);
       } catch (e) {
-        setError(errorText(e));
+        if (!signal.aborted) setError(errorText(e));
       }
     }
     void load();
+    return () => controller.abort();
   }, [ownerId]);
   return (
     <>
