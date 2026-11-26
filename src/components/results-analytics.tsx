@@ -1,3 +1,4 @@
+import { Pager, TABLE_PAGE_SIZE } from "./common";
 import { useId, useState, type ReactNode } from "react";
 import {
   ResponsiveContainer,
@@ -54,6 +55,11 @@ function Panel({
   children: ReactNode;
   rows: string[][];
 }) {
+  const [requestedPage, setPage] = useState(0);
+  const page = Math.min(
+    requestedPage,
+    Math.max(0, Math.ceil(rows.length / TABLE_PAGE_SIZE) - 1),
+  );
   return (
     <section className="card bi-panel">
       <h3>{title}</h3>
@@ -65,15 +71,18 @@ function Panel({
             <summary>Ver datos de {title.toLowerCase()}</summary>
             <table>
               <tbody>
-                {rows.map((row, i) => (
-                  <tr key={i}>
-                    {row.map((v, j) => (
-                      <td key={j}>{v}</td>
-                    ))}
-                  </tr>
-                ))}
+                {rows
+                  .slice(page * TABLE_PAGE_SIZE, (page + 1) * TABLE_PAGE_SIZE)
+                  .map((row, i) => (
+                    <tr key={i}>
+                      {row.map((v, j) => (
+                        <td key={j}>{v}</td>
+                      ))}
+                    </tr>
+                  ))}
               </tbody>
             </table>
+            <Pager page={page} count={rows.length} setPage={setPage} />
           </details>
         </>
       ) : (
@@ -200,6 +209,11 @@ export function ResultsAnalytics({
   const detail = (p: Point) => [p.name, pct(p.value), "n = " + p.n];
   const heatTopics = [...new Set(s.heat.map((x) => x.topic))],
     heatClasses = [...new Set(s.heat.map((x) => x.class))];
+  const [requestedHeatPage, setHeatPage] = useState(0);
+  const heatPage = Math.min(
+    requestedHeatPage,
+    Math.max(0, Math.ceil(heatClasses.length / TABLE_PAGE_SIZE) - 1),
+  );
   const heatMap = new Map(
     s.heat.map((x) => [JSON.stringify([x.class, x.topic]), x]),
   );
@@ -470,33 +484,43 @@ export function ResultsAnalytics({
                     </tr>
                   </thead>
                   <tbody>
-                    {heatClasses.map((c) => (
-                      <tr key={c}>
-                        <th>{c}</th>
-                        {heatTopics.map((t) => {
-                          const e = heatMap.get(JSON.stringify([c, t]));
-                          return (
-                            <td
-                              key={t}
-                              title={
-                                e ? e.n + " alumnos" : "Muestra insuficiente"
-                              }
-                              style={{
-                                background: e
-                                  ? e.value < threshold
-                                    ? "#f9e5cd"
-                                    : "#d4ece3"
-                                  : undefined,
-                              }}
-                            >
-                              {e ? pct(e.value) : "—"}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
+                    {heatClasses
+                      .slice(
+                        heatPage * TABLE_PAGE_SIZE,
+                        (heatPage + 1) * TABLE_PAGE_SIZE,
+                      )
+                      .map((c) => (
+                        <tr key={c}>
+                          <th>{c}</th>
+                          {heatTopics.map((t) => {
+                            const e = heatMap.get(JSON.stringify([c, t]));
+                            return (
+                              <td
+                                key={t}
+                                title={
+                                  e ? e.n + " alumnos" : "Muestra insuficiente"
+                                }
+                                style={{
+                                  background: e
+                                    ? e.value < threshold
+                                      ? "#f9e5cd"
+                                      : "#d4ece3"
+                                    : undefined,
+                                }}
+                              >
+                                {e ? pct(e.value) : "—"}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
                   </tbody>
                 </table>
+                <Pager
+                  page={heatPage}
+                  count={heatClasses.length}
+                  setPage={setHeatPage}
+                />
               </div>
             </Panel>
           </>

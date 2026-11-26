@@ -37,11 +37,13 @@ export function Empty({
     </div>
   );
 }
+export const TABLE_PAGE_SIZE = 10;
+
 export function Pager({
   page,
   count,
   setPage,
-  pageSize = 25,
+  pageSize = TABLE_PAGE_SIZE,
   disabled = false,
 }: {
   page: number;
@@ -84,7 +86,7 @@ export function useRows<T>(
   page: number,
   order = "id",
   onlyWhenNull?: string,
-  pageSize = 25,
+  pageSize = TABLE_PAGE_SIZE,
   ascending = true,
   exactFilters?: Record<string, string>,
 ) {

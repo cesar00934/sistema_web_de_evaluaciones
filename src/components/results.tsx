@@ -3,6 +3,7 @@ import { FileText, Table2, FileSpreadsheet } from "lucide-react";
 import { ActionMenu } from "./action-menu";
 import { X } from "lucide-react";
 import { ResultsAnalytics, type ResultsSummary } from "./results-analytics";
+import { TABLE_PAGE_SIZE } from "./common";
 import { useTabState } from "./use-tab-state";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Heading, Empty, Pager, errorText, download } from "./common";
@@ -210,7 +211,7 @@ export function Results({ mode, target }: { mode: string; target?: string }) {
         filters,
         true,
         sortOrder,
-      ).range(page * 25, page * 25 + 24);
+      ).range(page * TABLE_PAGE_SIZE, (page + 1) * TABLE_PAGE_SIZE - 1);
       if (request !== resultsRequestRef.current) return;
       if (error) throw error;
       setRows(data as unknown as ResultRow[]);

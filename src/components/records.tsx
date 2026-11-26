@@ -1,4 +1,5 @@
 "use client";
+import { TABLE_PAGE_SIZE } from "./common";
 import { PrivateImage } from "./private-image";
 import { useTabState } from "./use-tab-state";
 import { useState } from "react";
@@ -32,6 +33,7 @@ const columns = {
   questions: "id,prompt,area,topic,archived,payload",
 };
 export function Records({ module }: { module: "alumnos" | "preguntas" }) {
+  const [previewPage, setPreviewPage] = useState(0);
   const [search, setSearch] = useTabState(module + "-search", ""),
     [page, setPage] = useTabState(module + "-page", 0),
     [editing, setEditing] = useTabState<Row | null>(module + "-editing", null),
@@ -254,6 +256,7 @@ export function Records({ module }: { module: "alumnos" | "preguntas" }) {
                 const file = e.target.files?.[0];
                 if (file)
                   try {
+                    setPreviewPage(0);
                     setPreview(await parseStudentFile(file));
                   } catch (error) {
                     setMessage(errorText(error));
@@ -290,20 +293,29 @@ export function Records({ module }: { module: "alumnos" | "preguntas" }) {
                 </tr>
               </thead>
               <tbody>
-                {preview.students.slice(0, 20).map((s) => (
-                  <tr key={s.code}>
-                    <td>
-                      {s.last_names}, {s.first_names}
-                    </td>
-                    <td>
-                      {s.grade} {s.section}
-                    </td>
-                  </tr>
-                ))}
+                {preview.students
+                  .slice(
+                    previewPage * TABLE_PAGE_SIZE,
+                    (previewPage + 1) * TABLE_PAGE_SIZE,
+                  )
+                  .map((s) => (
+                    <tr key={s.code}>
+                      <td>
+                        {s.last_names}, {s.first_names}
+                      </td>
+                      <td>
+                        {s.grade} {s.section}
+                      </td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
           </div>
-          <p>Se muestran hasta 20 filas.</p>
+          <Pager
+            page={previewPage}
+            count={preview.students.length}
+            setPage={setPreviewPage}
+          />
           <button
             disabled={busy || !preview.students.length}
             onClick={importStudents}

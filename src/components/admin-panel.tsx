@@ -1,6 +1,7 @@
 "use client";
 import { ShieldCheck, GraduationCap, Trash2 } from "lucide-react";
 import { ActionMenu } from "./action-menu";
+import { TABLE_PAGE_SIZE } from "./common";
 import { useTabState } from "./use-tab-state";
 import { ReviewCoverage } from "./academic-chart";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -40,7 +41,7 @@ export function AdminPanel() {
       .select("id,email,display_name,role", { count: "exact" })
       .is("removed_at", null)
       .order("email")
-      .range(userPage * 25, userPage * 25 + 24);
+      .range(userPage * TABLE_PAGE_SIZE, (userPage + 1) * TABLE_PAGE_SIZE - 1);
     if (query) q = q.ilike("email", `%${query.replaceAll("%", "")}%`);
     let pending = db
       .from("results")
@@ -50,8 +51,8 @@ export function AdminPanel() {
     const [p, r, pendingResults] = await Promise.all([
       q,
       resultQuery(db, { ...emptyFilters, owner }).range(
-        page * 25,
-        page * 25 + 24,
+        page * TABLE_PAGE_SIZE,
+        (page + 1) * TABLE_PAGE_SIZE - 1,
       ),
       pending,
     ]);
