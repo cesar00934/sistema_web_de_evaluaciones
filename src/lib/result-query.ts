@@ -49,7 +49,12 @@ export interface ResultRow {
     exams: { title: string; area: string; bimester: string };
   };
 }
-export function resultQuery(db: SupabaseClient, f: Filters, countRows = true) {
+export function resultQuery(
+  db: SupabaseClient,
+  f: Filters,
+  countRows = true,
+  sort: "recent" | "oldest" | "grade" = "recent",
+) {
   const count = countRows ? ("exact" as const) : undefined;
   const source =
     f.from || f.until
@@ -65,7 +70,9 @@ export function resultQuery(db: SupabaseClient, f: Filters, countRows = true) {
           .select(resultColumns)
       : db.from("results").select(resultColumns, { count });
   let q = source
-    .order("updated_at", { ascending: false })
+    .order(sort === "grade" ? "grade" : "updated_at", {
+      ascending: sort === "oldest",
+    })
     .order("owner_id")
     .order("id");
   if (f.owner) q = q.eq("owner_id", f.owner);

@@ -65,7 +65,8 @@ const displayDate = (value: string) =>
 export async function academicReportPdf(
   rows: ResultRow[],
   institution: string,
-  filters: Pick<Filters, "from" | "until">,
+  filters: Filters,
+  indicators: [string, number | string][] = [],
 ) {
   const pdf = await PDFDocument.create();
   pdf.registerFontkit(fontkit);
@@ -180,6 +181,59 @@ export async function academicReportPdf(
     y -= 24;
   }
   header();
+  draw("Resumen académico", margin, y - 18, 16, bold, green);
+  y -= 45;
+  indicators.forEach(([key, value], index) => {
+    const x = margin + (index % 3) * 250;
+    draw(key, x, y, 10, regular, muted);
+    draw(String(value), x, y - 21, 17, bold);
+    if (index % 3 === 2) y -= 53;
+  });
+  y -= 58;
+  const applied = [
+    filters.area,
+    filters.bimester,
+    filters.grade,
+    filters.section,
+    filters.version,
+    filters.student,
+    filters.pending ? "Solo pendientes" : "",
+  ].filter(Boolean);
+  if (applied.length) {
+    draw(
+      fit("Filtros: " + applied.join(" · "), regular, 10, tableWidth),
+      margin,
+      y,
+      10,
+    );
+    y -= 25;
+  }
+  const bins = Array.from({ length: 5 }, () => 0);
+  for (const r of rows)
+    if (!r.pending)
+      bins[Math.min(4, Math.floor((5 * r.grade) / r.versions.scale_maximum))]++;
+  if (bins.some(Boolean)) {
+    draw("Distribución del rendimiento confirmado", margin, y, 13, bold);
+    y -= 24;
+    for (const [i, n] of bins.entries()) {
+      draw(i * 20 + "–" + (i + 1) * 20 + " %", margin, y, 10);
+      const width = (n / Math.max(...bins)) * 420;
+      if (width)
+        page.drawRectangle({
+          x: margin + 85,
+          y: y - 2,
+          width,
+          height: 10,
+          color: green,
+        });
+      draw(String(n), margin + 92 + width, y, 10);
+      y -= 21;
+    }
+  }
+  if (rows.length) {
+    page = pdf.addPage([pageWidth, pageHeight]);
+    header();
+  }
   if (!rows.length)
     draw(
       "No hay calificaciones para los filtros seleccionados.",

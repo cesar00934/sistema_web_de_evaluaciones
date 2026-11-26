@@ -1,4 +1,6 @@
 "use client";
+import { FileText, Table2, FileSpreadsheet } from "lucide-react";
+import { ActionMenu } from "./action-menu";
 import { X } from "lucide-react";
 import { ResultsAnalytics, type ResultsSummary } from "./results-analytics";
 import { useTabState } from "./use-tab-state";
@@ -55,7 +57,7 @@ async function saveTranscript(scanId: string, text: string) {
 }
 type QuestionFilter = "all" | "pending" | "doubtful" | "reviewed";
 
-export function Results({ mode }: { mode: string }) {
+export function Results({ mode, target }: { mode: string; target?: string }) {
   const { id: ownerId } = useWorkspace();
   type ReviewLocation = Pick<
     ResultRow,
@@ -82,17 +84,24 @@ export function Results({ mode }: { mode: string }) {
     [count, setCount] = useState(0),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false),
+    [threshold, setThreshold] = useTabState(mode + "-approval-threshold", 55),
     [summary, setSummary] = useState<ResultsSummary | null>(null),
     [review, setReview] = useState<Review | null>(null),
     [resultToDelete, setResultToDelete] = useState<ResultRow | null>(null);
-  const { student, version, from, until } = storedFilters;
+
   const filters = useMemo(
-    () => ({ ...emptyFilters, owner: ownerId, student, version, from, until }),
-    [ownerId, student, version, from, until],
+    () => ({ ...emptyFilters, ...storedFilters, owner: ownerId }),
+    [ownerId, storedFilters],
   );
-  const invalidDates = Boolean(from && until && from > until);
+  const invalidDates = Boolean(
+    filters.from && filters.until && filters.from > filters.until,
+  );
   const resultsRequestRef = useRef(0);
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
+  const [sortOrder, setSortOrder] = useState<"recent" | "oldest" | "grade">(
+    "recent",
+  );
+  const [loadingResults, setLoadingResults] = useState(true);
   const [examSearch, setExamSearch] = useTabState(mode + "-exam-search", "");
   const [versionLabel, setVersionLabel] = useTabState(
     mode + "-version-label",
@@ -191,19 +200,24 @@ export function Results({ mode }: { mode: string }) {
 
   const load = useCallback(async () => {
     if (invalidDates) return;
+    setLoadingResults(true);
+    setSummary(null);
     const request = ++resultsRequestRef.current;
     try {
       const db = browserClient();
-      const { data, error, count } = await resultQuery(db, filters).range(
-        page * 25,
-        page * 25 + 24,
-      );
+      const { data, error, count } = await resultQuery(
+        db,
+        filters,
+        true,
+        sortOrder,
+      ).range(page * 25, page * 25 + 24);
       if (request !== resultsRequestRef.current) return;
       if (error) throw error;
       setRows(data as unknown as ResultRow[]);
       setCount(count ?? 0);
       if (mode === "correccion") return;
-      const { data: summary, error: se } = await db.rpc("academic_summary", {
+      const { data: summary, error: se } = await db.rpc("academic_dashboard", {
+        p_threshold: threshold,
         p_area: filters.area,
         p_bimester: filters.bimester,
         p_grade: filters.grade,
@@ -219,12 +233,24 @@ export function Results({ mode }: { mode: string }) {
           : null,
       });
       if (request !== resultsRequestRef.current) return;
-      if (se) throw se;
+      if (se) {
+        setMessage(
+          "No se pudo actualizar el análisis académico. Los resultados individuales están disponibles. " +
+            errorText(se),
+        );
+        return;
+      }
       setSummary(summary);
     } catch (e) {
-      if (request === resultsRequestRef.current) setMessage(errorText(e));
+      if (request === resultsRequestRef.current) {
+        setRows([]);
+        setCount(0);
+        setMessage(errorText(e));
+      }
+    } finally {
+      if (request === resultsRequestRef.current) setLoadingResults(false);
     }
-  }, [filters, page, mode, invalidDates]);
+  }, [filters, page, mode, invalidDates, threshold, sortOrder]);
   useEffect(() => {
     const timer = setTimeout(() => void load(), 0);
     return () => {
@@ -288,13 +314,31 @@ export function Results({ mode }: { mode: string }) {
     [setLocation],
   );
   useEffect(() => {
+    if (!target) return;
+    const controller = new AbortController();
+    void browserClient()
+      .from("results")
+      .select("id,owner_id,student_id,version_id")
+      .eq("owner_id", ownerId)
+      .eq("id", target)
+      .abortSignal(controller.signal)
+      .single()
+      .then(({ data, error }) => {
+        if (controller.signal.aborted) return;
+        if (error) setMessage("No se pudo abrir el resultado solicitado.");
+        else void open(data);
+      });
+    return () => controller.abort();
+  }, [target, ownerId, open]);
+  useEffect(() => {
     if (
+      !target &&
       location &&
       location.owner_id === ownerId &&
       openedReview.current !== location.id
     )
       void open(location);
-  }, [location, ownerId, open]);
+  }, [location, ownerId, open, target]);
   async function manual(e: React.FormEvent<HTMLFormElement>, item: Item) {
     e.preventDefault();
     if (!review || busy) return false;
@@ -379,6 +423,7 @@ export function Results({ mode }: { mode: string }) {
           Object.entries(filters).map(([k, v]) => [k, String(v)]),
         ),
         format,
+        threshold: String(threshold),
       });
       const response = await fetch(`/api/reports?${params}`);
       if (!response.ok) throw Error((await response.json()).error);
@@ -529,18 +574,21 @@ export function Results({ mode }: { mode: string }) {
           }
         >
           {mode !== "correccion" && (
-            <div className="actions">
-              {["csv", "xlsx", "pdf"].map((f) => (
-                <button
-                  className="secondary"
-                  key={f}
-                  disabled={busy || invalidDates}
-                  onClick={() => exportReport(f)}
-                >
-                  Descargar {f.toUpperCase()}
-                </button>
-              ))}
-            </div>
+            <ActionMenu
+              label="Exportar resultados"
+              caption="Exportar"
+              disabled={busy || invalidDates}
+              actions={["xlsx", "pdf", "csv"].map((f) => ({
+                label: "Exportar " + (f === "xlsx" ? "Excel" : f.toUpperCase()),
+                icon:
+                  f === "pdf"
+                    ? FileText
+                    : f === "xlsx"
+                      ? FileSpreadsheet
+                      : Table2,
+                run: () => void exportReport(f),
+              }))}
+            />
           )}
         </Heading>
       )}
@@ -701,38 +749,86 @@ export function Results({ mode }: { mode: string }) {
               />
             </label>
           </div>
+          {mode !== "correccion" && (
+            <details className="bi-filters">
+              <summary>Más filtros</summary>
+              <div className="result-filter-grid">
+                {(
+                  [
+                    ["area", "Área"],
+                    ["grade", "Grado"],
+                    ["section", "Sección"],
+                    ["bimester", "Bimestre"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label key={key}>
+                    {label}
+                    <input
+                      maxLength={200}
+                      value={filters[key]}
+                      onChange={(e) => filter(key, e.target.value)}
+                    />
+                  </label>
+                ))}
+              </div>
+            </details>
+          )}
           {invalidDates && (
             <p className="error" role="alert">
               La fecha final debe ser igual o posterior a la inicial.
             </p>
           )}
-          {(filters.version ||
-            filters.student ||
-            filters.from ||
-            filters.until ||
-            examSearch ||
-            studentSearch) && (
-            <button
-              type="button"
-              className="text-button result-clear"
-              onClick={() => {
-                setFilters({ ...emptyFilters, owner: ownerId });
-                setPage(0);
-                setExamSearch("");
-                setVersionLabel("");
-                setStudentSearch("");
-                setStudentLabel("");
-                setStudentOptions([]);
-                setVersionOptions([]);
-              }}
-            >
-              Limpiar filtros
-            </button>
-          )}
+          <div className="result-filter-actions">
+            {mode !== "correccion" && (
+              <label className="result-pending-filter">
+                <input
+                  type="checkbox"
+                  checked={filters.pending}
+                  onChange={(e) => filter("pending", e.target.checked)}
+                />
+                Solo pendientes
+              </label>
+            )}
+            {(filters.area ||
+              filters.grade ||
+              filters.section ||
+              filters.bimester ||
+              filters.pending ||
+              filters.version ||
+              filters.student ||
+              filters.from ||
+              filters.until ||
+              examSearch ||
+              studentSearch) && (
+              <button
+                type="button"
+                className="text-button result-clear"
+                onClick={() => {
+                  setFilters({ ...emptyFilters, owner: ownerId });
+                  setPage(0);
+                  setExamSearch("");
+                  setVersionLabel("");
+                  setStudentSearch("");
+                  setStudentLabel("");
+                  setStudentOptions([]);
+                  setVersionOptions([]);
+                }}
+              >
+                Limpiar filtros
+              </button>
+            )}
+          </div>
         </section>
       )}
       {mode !== "correccion" && summary && (
-        <ResultsAnalytics summary={summary} />
+        <ResultsAnalytics
+          summary={summary}
+          threshold={threshold}
+          onThreshold={(v) => {
+            setSummary(null);
+            setThreshold(v);
+          }}
+        />
       )}
       {review && (
         <section className="card review correction-panel" ref={reviewPanelRef}>
@@ -1007,13 +1103,34 @@ export function Results({ mode }: { mode: string }) {
       {!focusedReview && (
         <section id="detalle-resultados" className="card">
           <div className="section-title">
-            <h2>{count} resultados</h2>
+            <h2>
+              {filters.student
+                ? "Historial del alumno"
+                : "Resultados individuales"}{" "}
+              · {count}
+            </h2>
+            <label className="result-sort">
+              <span>Ordenar por</span>
+              <select
+                value={sortOrder}
+                onChange={(e) => {
+                  setSortOrder(e.target.value as typeof sortOrder);
+                  setPage(0);
+                }}
+              >
+                <option value="recent">Actualización más reciente</option>
+                <option value="oldest">Actualización más antigua</option>
+                <option value="grade">Nota registrada más alta</option>
+              </select>
+            </label>
             <button className="text-button" onClick={() => load()}>
               Actualizar
             </button>
           </div>
-          {!rows.length ? (
-            <Empty text="Los resultados aparecerán después de guardar el primer escaneo." />
+          {loadingResults ? (
+            <p role="status">Actualizando resultados…</p>
+          ) : !rows.length ? (
+            <Empty text="No hay resultados para los filtros seleccionados." />
           ) : (
             <div className="table-wrap">
               <table className="result-detail-table">
@@ -1025,6 +1142,7 @@ export function Results({ mode }: { mode: string }) {
                     <th>Puntaje</th>
                     <th>Nota</th>
                     <th>Estado</th>
+                    <th>Actualizado</th>
                     <th>Acciones</th>
                   </tr>
                 </thead>
@@ -1062,44 +1180,69 @@ export function Results({ mode }: { mode: string }) {
                         ).toFixed(2)}{" "}
                         / {Number(r.maximum_score).toFixed(2)}
                       </td>
-                      <td>{Number(r.grade).toFixed(2)}</td>
+                      <td>
+                        {Number(r.grade).toFixed(2)} /{" "}
+                        {r.versions.scale_maximum}
+                      </td>
                       <td>
                         {r.pending
                           ? `${r.pending} ${r.pending === 1 ? "pendiente" : "pendientes"}`
                           : "Confirmado"}
                       </td>
                       <td>
-                        <button
-                          className="secondary"
-                          disabled={busy}
-                          onClick={async () => {
-                            setQuestionFilter("all");
-                            setEditingQuestion(null);
-                            setCapturePage(null);
-                            setMessage("");
-                            setBusy(true);
-                            try {
-                              await open(r);
-                            } finally {
-                              setBusy(false);
-                            }
-                          }}
-                        >
-                          Revisar
-                        </button>
-                        {r.owner_id === ownerId && (
+                        {new Date(r.updated_at).toLocaleDateString("es-PE", {
+                          timeZone: "America/Lima",
+                        })}
+                      </td>
+                      <td>
+                        <div className="result-row-actions">
                           <button
-                            type="button"
-                            className="danger"
+                            className="secondary"
                             disabled={busy}
-                            onClick={() => {
-                              setResultToDelete(r);
-                              deleteDialogRef.current?.showModal();
+                            onClick={async () => {
+                              setQuestionFilter("all");
+                              setEditingQuestion(null);
+                              setCapturePage(null);
+                              setMessage("");
+                              setBusy(true);
+                              try {
+                                await open(r);
+                              } finally {
+                                setBusy(false);
+                              }
                             }}
                           >
-                            Eliminar
+                            Revisar
                           </button>
-                        )}
+                          {r.owner_id === ownerId && (
+                            <>
+                              <button
+                                className="text-button"
+                                onClick={() => {
+                                  filter("student", r.student_id);
+                                  setStudentLabel(
+                                    r.students.last_names +
+                                      ", " +
+                                      r.students.first_names,
+                                  );
+                                }}
+                              >
+                                Ver perfil académico
+                              </button>
+                              <button
+                                type="button"
+                                className="danger"
+                                disabled={busy}
+                                onClick={() => {
+                                  setResultToDelete(r);
+                                  deleteDialogRef.current?.showModal();
+                                }}
+                              >
+                                Eliminar
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}

@@ -34,6 +34,7 @@ async function main() {
     "009_remove_users_and_catalog.sql",
     "010_remove_versions.sql",
     "011_evaluation_save_order.sql",
+    "014_dashboard.sql",
   ])
     await db.exec(await readFile(`supabase/migrations/${file}`, "utf8"));
   await db.query(
@@ -127,11 +128,11 @@ async function main() {
         json(result.rows[0].result);
         return;
       }
-      if (url.pathname === "/rest/v1/rpc/academic_summary") {
+      if (url.pathname === "/rest/v1/rpc/academic_dashboard") {
         const summary = await db.query<{ summary: unknown }>(
-          "select academic_summary($1,$2,$3,$4,$5,$6,$7,$8,$9) as summary",
+          "select academic_dashboard($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) as summary",
           [body.p_area, body.p_bimester, body.p_grade, body.p_section,
-            body.p_student, body.p_from, body.p_until, body.p_version, body.p_pending],
+            body.p_student, body.p_version, body.p_pending, body.p_from, body.p_until, body.p_threshold],
         );
         json(summary.rows[0].summary);
         return;
@@ -386,16 +387,16 @@ async function main() {
     await editor
       .getByLabel("Título de la evaluación")
       .fill("Evaluación de unidad de prueba");
-    await editor
-      .locator(".asset-selector")
-      .filter({ hasText: "Encabezado de la primera página" })
-      .locator("select")
-      .selectOption("builtin:1.jpg");
-    await editor
-      .locator(".asset-selector")
-      .filter({ hasText: "Encabezado desde la segunda página" })
-      .locator("select")
-      .selectOption("builtin:4.png");
+    await editor.getByRole("button",{name:"Diseño del examen",exact:true}).click();
+    for(const [label,id] of [["Encabezado de la primera página","builtin:1.jpg"],["Encabezado desde la segunda página","builtin:4.png"]]){
+      const picker=editor.locator(".asset-selector").filter({hasText:label});
+      await picker.getByRole("button",{name:"Cambiar imagen"}).click();
+      await picker.locator("select").selectOption(id);
+      await picker.getByRole("button",{name:"Listo"}).click();
+    }
+    await editor.getByRole("button",{name:"Calificación",exact:true}).click();
+    await editor.getByLabel("Escala de la nota").waitFor();
+    await editor.getByRole("button",{name:"Preguntas",exact:true}).click();
     await page
       .getByRole("button", { name: "+ Crear pregunta aquí", exact: true })
       .click();
@@ -411,7 +412,7 @@ async function main() {
     });
     assert.equal(await dialog.getByLabel("Enunciado", { exact: true }).inputValue(), "¿Cuánto es dos más dos?");
     assert.equal(await dialog.locator('input[name="topic"]').inputValue(), "Sumas guardadas");
-    assert.equal(await editor.getByLabel("Título de la evaluación").inputValue(), "Evaluación de unidad de prueba");
+    await editor.getByRole("heading",{name:"Evaluación de unidad de prueba"}).waitFor();
     // PNG bytes with no MIME type used to be rejected before an understandable preview.
     await dialog.locator('input[type="file"]').setInputFiles({
       name: "captura-sin-tipo.png",
@@ -589,11 +590,8 @@ async function main() {
     await editor
       .getByRole("button", { name: "Vista previa PDF", exact: true })
       .click();
-    await page.getByRole("dialog", { name: "Vista previa PDF" }).waitFor();
-    await page
-      .getByRole("dialog", { name: "Vista previa PDF" })
-      .getByRole("button", { name: "Cerrar", exact: true })
-      .click();
+    await editor.locator("iframe").waitFor();
+    await editor.getByRole("button",{name:"Datos académicos",exact:true}).click();
     await page.screenshot({
       path: "artifacts/ui/editor-desktop.png",
       fullPage: true,
@@ -604,6 +602,7 @@ async function main() {
       await page.getByLabel("Título de la evaluación").inputValue(),
       "Evaluación de unidad de prueba",
     );
+    await editor.getByRole("button",{name:"Preguntas",exact:true}).click();
     assert.equal(await page.locator(".exam-question").count(), 3);
     assert.ok(
       (await page
@@ -715,6 +714,7 @@ async function main() {
     page.on("request", (request) => {
       if (request.method() === "POST" && request.url() === `${base}/api/versions`) versionPosts++;
     });
+    await editor.getByRole("button",{name:"Volver a evaluaciones"}).click();
     await page.getByRole("button", { name: "Ver PDF", exact: true }).first().click();
     await page.getByRole("link", { name: "Descargar examen y OMR", exact: true }).waitFor();
     assert.equal(versionPosts, 0, "Abrir una versión vigente no debe crear otra.");
@@ -1017,14 +1017,12 @@ async function main() {
     );
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto(`${base}/results`);
-    const analytics = page.getByRole("region", { name: "Análisis de resultados" });
+    const analytics = page.locator(".bi-dashboard");
     for (const name of [
-      "Estado de revisión",
+      "Evolución académica",
       "Aprobación",
-      "Distribución de notas",
-      "Resultados confirmados por área",
-      "Logro por tema",
-      "Rango de notas confirmadas",
+      "Distribución de calificaciones",
+      "Rendimiento por área",
     ]) {
       await analytics.getByRole("heading", { name, exact: true }).waitFor();
     }
@@ -1155,8 +1153,7 @@ async function main() {
       transcript,
     );
     await page.goto(`${base}/results`);
-    await analytics.locator(".result-columns").waitFor();
-    await analytics.locator(".result-range-track").waitFor();
+    await analytics.locator(".recharts-surface").first().waitFor();
     await analytics.screenshot({ path: "artifacts/ui/resultados-analisis.png" });
     await db.query(
       `insert into exams(id,title)
@@ -1166,20 +1163,20 @@ async function main() {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto(base);
     const savedExams = page.locator("section").filter({
-      has: page.getByRole("heading", { name: "Evaluaciones guardadas", exact: true }),
+      has: page.getByRole("heading", { name: /^Mis evaluaciones/ }),
     });
     await savedExams.getByRole("button", { name: "Siguiente", exact: true }).click();
     await savedExams.getByText("Página 2", { exact: false }).waitFor();
     const firstSavedRow = savedExams.locator("tbody tr").first();
     await firstSavedRow.getByRole("button", { name: "Editar", exact: true }).click();
     await page.getByLabel("Título de la evaluación").fill("Última evaluación guardada");
-    await savedExams.getByPlaceholder("Buscar evaluación…").fill("Sin coincidencias");
     const [saveResponse] = await Promise.all([
       page.waitForResponse((response) => response.url() === `${base}/api/evaluations`),
       page.getByRole("button", { name: "Guardar evaluación", exact: true }).click(),
     ]);
     assert.equal(saveResponse.ok(), true, await saveResponse.text());
     await page.getByRole("status").filter({ hasText: "Evaluación guardada." }).waitFor();
+    await page.getByRole("button",{name:"Volver a evaluaciones"}).click();
     await firstSavedRow.getByText("Última evaluación guardada", { exact: true }).waitFor();
     await savedExams.getByText("Página 1", { exact: false }).waitFor();
     assert.equal(await savedExams.getByPlaceholder("Buscar evaluación…").inputValue(), "");

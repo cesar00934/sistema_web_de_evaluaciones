@@ -40,6 +40,9 @@ export async function GET(request: NextRequest) {
     const format = s.get("format") ?? "csv";
     if (!["csv", "xlsx", "pdf"].includes(format))
       throw Error("Formato inválido");
+    const threshold = Number(s.get("threshold") ?? 55);
+    if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100)
+      throw Error("Umbral inválido");
     const scopedFilters: Filters = { ...filters, owner: exportOwner };
     const pageSize = 500;
     const fetchPage = (offset: number) =>
@@ -68,6 +71,47 @@ export async function GET(request: NextRequest) {
         all.push(...(result.data as unknown as ResultRow[]));
       }
     }
+    const confirmed = all.filter((r) => r.pending === 0);
+    const percentages = confirmed.map(
+      (r) => (100 * r.grade) / r.versions.scale_maximum,
+    );
+    const indicators: [string, number | string][] = [
+      [
+        "Evaluaciones aplicadas",
+        new Set(
+          all.map((r) => JSON.stringify([r.owner_id, r.versions.exam_id])),
+        ).size,
+      ],
+      [
+        "Alumnos evaluados",
+        new Set(all.map((r) => JSON.stringify([r.owner_id, r.student_id])))
+          .size,
+      ],
+      ["Confirmados", confirmed.length],
+      ["Pendientes", all.length - confirmed.length],
+      [
+        "Promedio confirmado (%)",
+        confirmed.length
+          ? Number(
+              (
+                percentages.reduce((a, b) => a + b, 0) / confirmed.length
+              ).toFixed(1),
+            )
+          : "—",
+      ],
+      [
+        "Aprobación (%)",
+        confirmed.length
+          ? Number(
+              (
+                (100 * percentages.filter((v) => v >= threshold).length) /
+                confirmed.length
+              ).toFixed(1),
+            )
+          : "—",
+      ],
+      ["Umbral (%)", threshold],
+    ];
     if (format === "pdf") {
       const [{ academicReportPdf }, { data: settings }] = await Promise.all([
         import("@/lib/academic-report-pdf"),
@@ -82,6 +126,7 @@ export async function GET(request: NextRequest) {
           all,
           settings?.institution ?? "COLEGIO CRAMER",
           filters,
+          indicators,
         ),
         "registro-calificaciones.pdf",
       );
@@ -91,6 +136,11 @@ export async function GET(request: NextRequest) {
       exam: r.versions.exams.title,
       version: r.versions.label,
       grade: r.grade,
+      scale: r.versions.scale_maximum,
+      percent: (100 * r.grade) / r.versions.scale_maximum,
+      status: r.pending ? "Provisional" : "Confirmado",
+      area: r.versions.exams.area,
+      period: r.versions.exams.bimester,
       pending: r.pending,
       automatic: r.automatic_score,
       manual: r.manual_score,
@@ -103,6 +153,11 @@ export async function GET(request: NextRequest) {
       "Evaluación",
       "Versión",
       "Nota",
+      "Escala máxima",
+      "Rendimiento (%)",
+      "Estado",
+      "Área",
+      "Bimestre",
       "Pendientes",
       "Automático",
       "Manual",
@@ -123,7 +178,7 @@ export async function GET(request: NextRequest) {
       type = "text/csv; charset=utf-8";
     } else if (format === "xlsx") {
       const { reportSpreadsheet } = await import("@/lib/report-spreadsheet");
-      bytes = await reportSpreadsheet(headers, values);
+      bytes = await reportSpreadsheet(headers, values, indicators);
       type =
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     } else throw Error("Formato inválido");

@@ -9,7 +9,7 @@ async function main() {
     checks.push(s);
     console.log(`✓ ${s}`);
   };
-  await db.exec(`create role anon;create role authenticated;create schema auth;create table auth.users(id uuid primary key,email text default '',raw_user_meta_data jsonb default '{}');create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;grant usage on schema auth,public to authenticated,anon;grant execute on function auth.uid() to authenticated,anon;
+  await db.exec(`create role anon;create role authenticated;create role service_role;create schema auth;create table auth.users(id uuid primary key,email text default '',raw_user_meta_data jsonb default '{}');create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;grant usage on schema auth,public to authenticated,anon;grant execute on function auth.uid() to authenticated,anon;
  create schema storage;create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);create table storage.objects(id uuid default gen_random_uuid(),bucket_id text,name text);alter table storage.objects enable row level security;create function storage.foldername(text) returns text[] language sql immutable as $$select string_to_array($1,'/')$$;grant usage on schema storage to authenticated,anon;grant select,insert,update,delete on storage.objects to authenticated;`);
   await db.exec(`
     create table auth.sessions (
@@ -35,6 +35,9 @@ async function main() {
     "011_evaluation_save_order.sql",
     "012_original_version_names.sql",
     "013_session_lifetime.sql",
+    "014_dashboard.sql",
+    "015_admin_membership.sql",
+    "016_home_activity.sql",
   ])
     await db.exec(await readFile(`supabase/migrations/${name}`, "utf8"));
   const u = "11111111-1111-4111-8111-111111111111",
@@ -209,6 +212,16 @@ async function main() {
       "select academic_summary() s",
     )
   ).rows[0].s;
+  const dashboardQuery = "select academic_dashboard('','','','','','',false,null,null,55) s";
+  const dashboard = (await db.query<{s:{total:number;pending:number;courses:{value:number}[];distribution:Record<string,number>;passed:number}}>(dashboardQuery)).rows[0].s;
+  await asUser(other);
+  const isolated = (await db.query<{s:{total:number}}>(dashboardQuery)).rows[0].s;
+  assert.equal(isolated.total,0);
+  await asUser(u);
+  assert.equal(dashboard.total,1);
+  assert.equal(dashboard.pending,0);
+  assert.equal(Object.values(dashboard.distribution).reduce((a,b)=>a+b,0),1);
+  assert.equal(dashboard.passed,Number(dashboard.courses[0].value>=55));
   assert.equal(summary.total, 1);
   assert.equal(summary.pending, 0);
   assert.equal(Number(summary.average), 8);
@@ -453,8 +466,16 @@ async function main() {
   await db.query(`select admin_set_role($1,'teacher')`, [other]);
   await assert.rejects(
     () => db.query(`select admin_set_role($1,'teacher')`, [admin]),
-    /al menos un administrador/,
+    /tu propio rol/,
   );
+  await assert.rejects(() => db.query("select admin_remove_user($1)", [admin]), /tu propia cuenta/);
+  await assert.rejects(() => db.query("update profiles set role='teacher' where id=$1", [admin]), /permission denied/);
+  await db.exec("reset role");
+  await assert.rejects(() => db.query("update profiles set removed_at=now() where id=$1", [admin]), /al menos un administrador activo/);
+  await assert.rejects(() => db.query("update profiles set role='teacher' where id=$1", [admin]), /al menos un administrador activo/);
+  await asUser(other);
+  await assert.rejects(() => db.query("select admin_remove_user($1)", [admin]), /Solo un administrador/);
+  await asUser(admin);
   ok(
     "Roles administrativos no proceden de metadata y se protege al último administrador",
   );
@@ -608,7 +629,13 @@ async function main() {
   assert.equal((await db.query("delete from teachers where id = 'catalog-teacher' returning id")).rows.length, 1);
   await asUser(admin);
   await db.query("select admin_set_role($1, 'admin')", [other]);
-  await db.query("select admin_remove_user($1)", [other]);
+  const competing = await Promise.allSettled([
+    db.query("select admin_remove_user($1)", [other]),
+    db.query("select admin_set_role($1, 'teacher')", [other]),
+  ]);
+  assert.equal(competing[0].status, "fulfilled");
+  assert.equal(competing[1].status, "rejected");
+  assert.equal((await db.query("select id from profiles where role='admin' and removed_at is null")).rows.length, 1);
   assert.equal((await db.query("select id from results where owner_id = $1", [other])).rows.length, 1);
   await asUser(other);
   assert.equal(

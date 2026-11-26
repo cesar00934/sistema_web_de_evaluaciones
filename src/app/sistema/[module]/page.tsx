@@ -5,8 +5,10 @@ import { authenticated } from "@/lib/supabase/server";
 import Loading from "../loading";
 export default async function Page({
   params,
+  searchParams,
 }: {
   params: Promise<{ module: string }>;
+  searchParams: Promise<{ open?: string | string[] }>;
 }) {
   const { module } = await params;
   if (module === "reportes") redirect("/sistema/resultados");
@@ -29,9 +31,15 @@ export default async function Page({
     ].includes(module)
   )
     notFound();
+  const { open } = await searchParams;
   return (
     <Suspense fallback={<Loading />}>
-      <WorkspaceModule module={module} />
+      <WorkspaceModule
+        module={module}
+        target={
+          typeof open === "string" && open.length <= 200 ? open : undefined
+        }
+      />
     </Suspense>
   );
 }

@@ -86,6 +86,7 @@ export function useRows<T>(
   onlyWhenNull?: string,
   pageSize = 25,
   ascending = true,
+  exactFilters?: Record<string, string>,
 ) {
   const { id: ownerId } = useWorkspace();
   const pendingRequest = useRef<AbortController | null>(null);
@@ -106,6 +107,8 @@ export function useRows<T>(
       .range(page * pageSize, (page + 1) * pageSize - 1);
     if (order !== "id") query = query.order("id");
     if (onlyWhenNull) query = query.is(onlyWhenNull, null);
+    for (const [key, value] of Object.entries(exactFilters ?? {}))
+      if (value) query = query.eq(key, value);
     if (filter)
       query = query.ilike(
         searchColumn,
@@ -132,6 +135,7 @@ export function useRows<T>(
     onlyWhenNull,
     pageSize,
     ascending,
+    exactFilters,
   ]);
   useEffect(() => {
     const t = setTimeout(() => void load(), filter ? 250 : 0);

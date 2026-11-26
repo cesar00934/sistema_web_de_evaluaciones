@@ -1,0 +1,14 @@
+import {build} from "esbuild";
+import {chromium} from "@playwright/test";
+import assert from "node:assert/strict";
+import {mkdir} from "node:fs/promises";
+const js=await build({stdin:{contents:`import React from "react";import {createRoot} from "react-dom/client";import {Trash2,ShieldCheck} from "lucide-react";import {ActionMenu} from "./src/components/action-menu";createRoot(document.querySelector("td")).render(<div className="actions admin-actions"><button>Ver calificaciones</button><ActionMenu align="start" label="Acciones" actions={[{label:"Hacer administrador",icon:ShieldCheck,run:()=>{}},{label:"Eliminar cuenta",icon:Trash2,destructive:true,run:()=>document.querySelector("dialog").showModal()}]}/></div>);`,resolveDir:process.cwd(),loader:"tsx"},jsx:"automatic",bundle:true,write:false,define:{"process.env.NODE_ENV":'"production"'}});
+const browser=await chromium.launch({executablePath:process.env.CHROME_PATH??"C:/Program Files/Google/Chrome/Application/chrome.exe"});
+try{await mkdir("artifacts/ui",{recursive:true});for(const width of [390,768,1366,1920]){
+ const p=await browser.newPage({viewport:{width,height:800}});
+ await p.setContent('<button style="position:fixed;top:0;left:0">Fuera</button><meta name="viewport" content="width=device-width"><div style="position:fixed;bottom:4px;left:4px;overflow:hidden"><table><tbody><tr><td></td></tr></tbody></table></div><dialog><button>Cancelar</button></dialog>');
+ await p.addStyleTag({path:"src/app/globals.css"});await p.addScriptTag({content:js.outputFiles[0].text});
+ const trigger=p.getByRole("button",{name:"Acciones"});await trigger.waitFor();const row=p.locator("tr");const before=await row.boundingBox();
+ await trigger.focus();await trigger.press("ArrowDown");const menu=p.getByRole("menu");await menu.waitFor();const box=await menu.boundingBox();assert(box.x>=0&&box.x+box.width<=width&&box.y>=0&&box.y+box.height<=800);assert(Math.abs(box.x-(await trigger.boundingBox()).x)<1);assert.deepEqual(await row.boundingBox(),before);assert.equal(await row.getByRole("menu").count(),0);
+ await p.screenshot({path:"artifacts/ui/admin-menu-"+width+".png"});await p.keyboard.press("Escape");await menu.waitFor({state:"hidden"});await trigger.click();await menu.waitFor();await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await p.getByRole("button",{name:"Fuera"}).click();await menu.waitFor({state:"hidden"});await trigger.press("ArrowDown");await menu.waitFor();await p.waitForFunction(()=>document.activeElement?.getAttribute("role")==="menuitem");await p.keyboard.press("End");await p.waitForFunction(()=>document.activeElement?.textContent==="Eliminar cuenta");await p.keyboard.press("Enter");await p.locator("dialog[open]").waitFor();await menu.waitFor({state:"hidden"});await p.close();console.log(width+" px OK");
+}}finally{await browser.close()}

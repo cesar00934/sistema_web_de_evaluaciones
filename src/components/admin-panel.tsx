@@ -1,4 +1,6 @@
 "use client";
+import { ShieldCheck, GraduationCap, Trash2 } from "lucide-react";
+import { ActionMenu } from "./action-menu";
 import { useTabState } from "./use-tab-state";
 import { ReviewCoverage } from "./academic-chart";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -80,7 +82,7 @@ export function AdminPanel() {
   }, [load]);
   const nextRole = userToChange?.role === "admin" ? "teacher" : "admin";
   async function changeRole() {
-    if (!userToChange || busy) return;
+    if (!userToChange || userToChange.id === currentUserId || busy) return;
     setBusy(true);
     setMessage("");
     roleDialogRef.current?.close();
@@ -214,11 +216,16 @@ export function AdminPanel() {
                 <tr key={u.id}>
                   <td>
                     <strong>{u.display_name || u.email}</strong>
-                    <small>{u.email}</small>
+                    <small>
+                      {u.email}
+                      {u.id === currentUserId && (
+                        <span className="admin-own-account">Tu cuenta</span>
+                      )}
+                    </small>
                   </td>
                   <td>{u.role === "admin" ? "Administrador" : "Docente"}</td>
                   <td>
-                    <div className="actions">
+                    <div className="actions admin-actions">
                       <button
                         className="secondary"
                         onClick={() => {
@@ -228,30 +235,37 @@ export function AdminPanel() {
                       >
                         Ver calificaciones
                       </button>
-                      <button
-                        className="text-button"
-                        disabled={busy}
-                        onClick={() => {
-                          setUserToChange(u);
-                          roleDialogRef.current?.showModal();
-                        }}
-                      >
-                        {u.role === "admin"
-                          ? "Convertir en docente"
-                          : "Hacer administrador"}
-                      </button>
                       {u.id !== currentUserId && (
-                        <button
-                          type="button"
-                          className="danger"
+                        <ActionMenu
+                          label={`Acciones para ${u.email}`}
+                          align="start"
                           disabled={busy}
-                          onClick={() => {
-                            setUserToRemove(u);
-                            deleteDialogRef.current?.showModal();
-                          }}
-                        >
-                          Eliminar cuenta
-                        </button>
+                          actions={[
+                            {
+                              label:
+                                u.role === "admin"
+                                  ? "Convertir en docente"
+                                  : "Hacer administrador",
+                              icon:
+                                u.role === "admin"
+                                  ? GraduationCap
+                                  : ShieldCheck,
+                              run: () => {
+                                setUserToChange(u);
+                                roleDialogRef.current?.showModal();
+                              },
+                            },
+                            {
+                              label: "Eliminar cuenta",
+                              icon: Trash2,
+                              destructive: true,
+                              run: () => {
+                                setUserToRemove(u);
+                                deleteDialogRef.current?.showModal();
+                              },
+                            },
+                          ]}
+                        />
                       )}
                     </div>
                   </td>

@@ -15,7 +15,13 @@ const QuestionBank = dynamic(() =>
   import("./question-bank").then((m) => m.QuestionBank),
 );
 
-export function WorkspaceModule({ module }: { module: string }) {
+export function WorkspaceModule({
+  module,
+  target,
+}: {
+  module: string;
+  target?: string;
+}) {
   switch (module) {
     case "administracion":
       return <AdminPanel />;
@@ -24,12 +30,18 @@ export function WorkspaceModule({ module }: { module: string }) {
     case "alumnos":
       return <Records module={module} />;
     case "examenes":
-      return <ExamEditor />;
+      return <ExamEditor key={target} target={target} />;
     case "escaner":
       return <Scanner />;
     case "resultados":
     case "correccion":
-      return <Results key={module} mode={module} />;
+      return (
+        <Results
+          key={module + ":" + target}
+          mode={module}
+          target={module === "correccion" ? target : undefined}
+        />
+      );
     default:
       return null;
   }

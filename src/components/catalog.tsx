@@ -145,21 +145,26 @@ export function CatalogInput({
           maxLength={200}
           placeholder="Selecciona o escribe uno nuevo…"
         />
-        <button
-          type="button"
-          className="secondary"
-          title="Guardar opción para futuras evaluaciones"
-          onClick={async () => {
-            try {
-              await save(kind, value);
-              setMessage("Opción guardada");
-            } catch (e) {
-              setMessage(errorText(e));
-            }
-          }}
-        >
-          Guardar opción
-        </button>
+        {value.trim() &&
+          !(options[kind] ?? []).some(
+            (v) => v.toLocaleLowerCase() === value.trim().toLocaleLowerCase(),
+          ) && (
+            <button
+              type="button"
+              className="secondary"
+              title="Guardar opción para futuras evaluaciones"
+              onClick={async () => {
+                try {
+                  await save(kind, value);
+                  setMessage("Opción guardada");
+                } catch (e) {
+                  setMessage(errorText(e));
+                }
+              }}
+            >
+              Guardar opción
+            </button>
+          )}
       </div>
       <datalist id={list}>
         {(options[kind] ?? []).map((v) => (
@@ -217,109 +222,155 @@ export function AssetSelect({
       clearTimeout(timer);
     };
   }, [id, kind, query, page]);
+  const pickerRef = useRef<HTMLDialogElement>(null);
   const builtin = builtInAssets.filter((a) => a.kind === kind),
     selectedBuiltin = builtin.find((a) => a.id === value);
   return (
     <div className="asset-selector">
-      <label>
-        {label}
-        <select value={value} onChange={(e) => onChange(e.target.value)}>
-          <option value="">Ninguno</option>
-          {builtin.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.label}
-            </option>
-          ))}
-          {value &&
-            !builtin.some((a) => a.id === value) &&
-            !assets.some((a) => a.path === value) && (
-              <option value={value}>Imagen guardada seleccionada</option>
-            )}
-          {assets.map((a) => (
-            <option value={a.path} key={a.id}>
-              {a.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {selectedBuiltin && (
+      <strong>{label}</strong>
+      {selectedBuiltin ? (
         <img
           className="asset-preview"
-          src={selectedBuiltin.url}
           alt={selectedBuiltin.label}
-          loading="lazy"
+          src={selectedBuiltin.url}
         />
-      )}
-      {value && !selectedBuiltin && (
+      ) : value ? (
         <PrivateImage key={value} path={value} autoLoad />
-      )}
-      <div className="asset-actions">
-        <input
-          aria-label={`Buscar ${label}`}
-          placeholder="Buscar en mis imágenes…"
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setPage(0);
-          }}
-        />
-        <label className="button secondary">
-          {busy ? "Guardando…" : "Nueva imagen y guardar"}
-          <input
-            type="file"
-            hidden
-            accept={imageAccept}
-            disabled={busy}
-            onChange={async (e) => {
-              const file = e.target.files?.[0];
-              e.target.value = "";
-              if (!file) return;
-              setBusy(true);
-              try {
-                const blob = await prepareQuestionImage(file),
-                  path = await uploadQuestionImage(blob, id),
-                  assetId = crypto.randomUUID(),
-                  db = browserClient();
-                const asset = {
-                  id: assetId,
-                  path,
-                  label: file.name.slice(0, 120),
-                };
-                const { error: ae } = await db
-                  .from("design_assets")
-                  .insert({ ...asset, owner_id: id, kind });
-                if (ae) throw ae;
-                setAssets((a) => [asset, ...a]);
-                onChange(path);
-                setMessage("Imagen guardada en tu biblioteca.");
-              } catch (error) {
-                setMessage(errorText(error));
-              } finally {
-                setBusy(false);
-              }
-            }}
-          />
-        </label>
-        {page > 0 && (
+      ) : null}
+      <small>
+        {selectedBuiltin?.label ??
+          assets.find((asset) => asset.path === value)?.label ??
+          (value ? "Recurso seleccionado" : "Ninguno")}
+      </small>
+      <div className="actions">
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => pickerRef.current?.showModal()}
+        >
+          Cambiar imagen
+        </button>
+        {value && (
           <button
-            className="text-button"
             type="button"
-            onClick={() => setPage(page - 1)}
-          >
-            Anterior
-          </button>
-        )}
-        {(page + 1) * 25 < count && (
-          <button
             className="text-button"
-            type="button"
-            onClick={() => setPage(page + 1)}
+            onClick={() => onChange("")}
           >
-            Más imágenes
+            Retirar
           </button>
         )}
       </div>
-      {message && <small role="status">{message}</small>}
+      <dialog className="asset-library" ref={pickerRef} aria-label={label}>
+        <div className="section-title">
+          <h3>Biblioteca de imágenes</h3>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => pickerRef.current?.close()}
+          >
+            Listo
+          </button>
+        </div>
+        <label>
+          {label}
+          <select value={value} onChange={(e) => onChange(e.target.value)}>
+            <option value="">Ninguno</option>
+            {builtin.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.label}
+              </option>
+            ))}
+            {value &&
+              !builtin.some((a) => a.id === value) &&
+              !assets.some((a) => a.path === value) && (
+                <option value={value}>Imagen guardada seleccionada</option>
+              )}
+            {assets.map((a) => (
+              <option value={a.path} key={a.id}>
+                {a.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {selectedBuiltin && (
+          <img
+            className="asset-preview"
+            src={selectedBuiltin.url}
+            alt={selectedBuiltin.label}
+            loading="lazy"
+          />
+        )}
+        {value && !selectedBuiltin && (
+          <PrivateImage key={value} path={value} autoLoad />
+        )}
+        <div className="asset-actions">
+          <input
+            aria-label={`Buscar ${label}`}
+            placeholder="Buscar en mis imágenes…"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setPage(0);
+            }}
+          />
+          <label className="button secondary">
+            {busy ? "Guardando…" : "Nueva imagen y guardar"}
+            <input
+              type="file"
+              hidden
+              accept={imageAccept}
+              disabled={busy}
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (!file) return;
+                setBusy(true);
+                try {
+                  const blob = await prepareQuestionImage(file),
+                    path = await uploadQuestionImage(blob, id),
+                    assetId = crypto.randomUUID(),
+                    db = browserClient();
+                  const asset = {
+                    id: assetId,
+                    path,
+                    label: file.name.slice(0, 120),
+                  };
+                  const { error: ae } = await db
+                    .from("design_assets")
+                    .insert({ ...asset, owner_id: id, kind });
+                  if (ae) throw ae;
+                  setAssets((a) => [asset, ...a]);
+                  onChange(path);
+                  setMessage("Imagen guardada en tu biblioteca.");
+                } catch (error) {
+                  setMessage(errorText(error));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            />
+          </label>
+          {page > 0 && (
+            <button
+              className="text-button"
+              type="button"
+              onClick={() => setPage(page - 1)}
+            >
+              Anterior
+            </button>
+          )}
+          {(page + 1) * 25 < count && (
+            <button
+              className="text-button"
+              type="button"
+              onClick={() => setPage(page + 1)}
+            >
+              Más imágenes
+            </button>
+          )}
+        </div>
+        {message && <small role="status">{message}</small>}
+      </dialog>
     </div>
   );
 }

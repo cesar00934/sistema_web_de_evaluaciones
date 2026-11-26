@@ -254,9 +254,6 @@ export function Shell({
           {catalogError && <p className="notice">{catalogError}</p>}
           {children}
         </main>
-        <footer>
-          CRAMER EVAL <span>Evaluación con propósito.</span>
-        </footer>
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 "use client";
 import { useTabState } from "./use-tab-state";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Heading, Empty, Pager, useRows, errorText } from "./common";
 import { CatalogInput, AssetSelect, useCatalog } from "./catalog";
 import { QuestionComposer, blankQuestion } from "./question-composer";
@@ -18,6 +18,14 @@ import {
 } from "@/lib/domain";
 import { browserClient } from "@/lib/supabase/client";
 const pageSize = 10;
+const tabs = [
+  "Datos académicos",
+  "Diseño del examen",
+  "Calificación",
+  "Preguntas",
+  "Vista previa",
+] as const;
+type EditorTab = (typeof tabs)[number];
 type VersionListEntry = Pick<
   Version,
   "id" | "exam_id" | "label" | "page_count"
@@ -25,7 +33,7 @@ type VersionListEntry = Pick<
   automatic_revision: number | null;
   exams: { revision: number };
 };
-export function ExamEditor() {
+export function ExamEditor({ target }: { target?: string }) {
   const { id: ownerId } = useWorkspace(),
     catalog = useCatalog();
   const [search, setSearch] = useTabState("exam-search", ""),
@@ -52,6 +60,9 @@ export function ExamEditor() {
       null,
     ),
     [preview, setPreview] = useState("");
+  const [tab, setTab] = useTabState<EditorTab>("exam-tab", "Datos académicos");
+  const [filters, setFilters] = useState<Record<string, string>>({});
+  const [sort, setSort] = useState("saved_at");
   const defaults = useRef<Record<string, unknown>>(defaultExamSettings());
   const archiveDialogRef = useRef<HTMLDialogElement>(null);
   const versionDialogRef = useRef<HTMLDialogElement>(null);
@@ -59,16 +70,19 @@ export function ExamEditor() {
   useEffect(() => {
     if (active) documentPanelRef.current?.scrollIntoView({ block: "start" });
   }, [active]);
-  const { rows, count, error, loading, load } = useRows<Exam>(
+  const { rows, count, error, loading, load } = useRows<
+    Exam & { saved_at: string }
+  >(
     "exams",
-    "owner_id,id,title,area,level,grade,section,bimester,unit,teacher_id,scale_maximum,question_ids,settings,revision",
+    "owner_id,id,title,area,level,grade,section,bimester,unit,teacher_id,scale_maximum,question_ids,settings,revision,saved_at",
     search,
     "title",
     page,
-    "saved_at",
+    sort,
     "archived_at",
     pageSize,
-    false,
+    sort === "title",
+    filters,
   );
   const bank = useRows<{ id: string; prompt: string; payload: Question }>(
     "questions",
@@ -114,12 +128,14 @@ export function ExamEditor() {
   };
   function change(key: keyof Exam, value: unknown) {
     setEditing((e) => (e ? { ...e, [key]: value } : e));
+    setPreview("");
     setDirty(true);
   }
   function setting(key: string, value: unknown) {
     setEditing((e) =>
       e ? { ...e, settings: { ...e.settings, [key]: value } } : e,
     );
+    setPreview("");
     setDirty(true);
   }
   function decoration(key: string, value: unknown) {
@@ -135,6 +151,7 @@ export function ExamEditor() {
           }
         : e,
     );
+    setPreview("");
     setDirty(true);
   }
   function start() {
@@ -145,6 +162,9 @@ export function ExamEditor() {
       )
     )
       return;
+    setTab("Datos académicos");
+    setPreview("");
+    setActive(null);
     setQuestion(null);
     setEditing({
       id: crypto.randomUUID(),
@@ -189,6 +209,9 @@ export function ExamEditor() {
           return questionSchema.parse(q.payload);
         });
       }
+      setTab("Datos académicos");
+      setPreview("");
+      setActive(null);
       setEditing({
         ...exam,
         settings: {
@@ -212,6 +235,37 @@ export function ExamEditor() {
       setBusy(false);
     }
   }
+  const openInitial = useEffectEvent((exam?: Exam) =>
+    exam ? void edit(exam) : start(),
+  );
+  const initialAction = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!target || initialAction.current === target) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      if (target === "nuevo") {
+        initialAction.current = target;
+        openInitial();
+        return;
+      }
+      const { data, error } = await browserClient()
+        .from("exams")
+        .select("*")
+        .eq("owner_id", ownerId)
+        .eq("id", target)
+        .is("archived_at", null)
+        .abortSignal(controller.signal)
+        .single();
+      if (controller.signal.aborted) return;
+      initialAction.current = target;
+      if (error) setMessage("No se pudo abrir la evaluación solicitada.");
+      else openInitial(data);
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [target, ownerId]);
   function payload() {
     if (!editing) throw Error("Abre una evaluación");
     return {
@@ -429,14 +483,16 @@ export function ExamEditor() {
   }
   return (
     <>
-      <Heading
-        title="Evaluaciones"
-        description="Crea preguntas aquí, guarda tus opciones y conserva el formato institucional."
-      >
-        <button disabled={busy} onClick={start}>
-          + Nueva evaluación
-        </button>
-      </Heading>
+      {!editing && (
+        <Heading
+          title="Evaluaciones"
+          description="Crea preguntas aquí, guarda tus opciones y conserva el formato institucional."
+        >
+          <button disabled={busy} onClick={start}>
+            + Nueva evaluación
+          </button>
+        </Heading>
+      )}
       {(message || error || bank.error) && (
         <p className="notice" role="status">
           {message || error || bank.error}
@@ -462,37 +518,8 @@ export function ExamEditor() {
           }}
         />
       )}
-      {preview && (
-        <div className="modal-backdrop">
-          <section
-            className="card pdf-dialog"
-            role="dialog"
-            aria-label="Vista previa PDF"
-          >
-            <div className="section-title">
-              <h2>Vista previa del PDF</h2>
-              <div className="actions">
-                <a
-                  className="button secondary"
-                  href={preview}
-                  download="evaluacion-cramer.pdf"
-                >
-                  Descargar PDF
-                </a>
-                <a className="button secondary" href={preview} target="_blank">
-                  Abrir aparte
-                </a>
-                <button type="button" onClick={() => setPreview("")}>
-                  Cerrar
-                </button>
-              </div>
-            </div>
-            <iframe title="Evaluación institucional" src={preview} />
-          </section>
-        </div>
-      )}
       {editing && (
-        <section className="card editor institutional-editor">
+        <section className="card editor institutional-editor evaluation-studio">
           <div className="editor-toolbar">
             <div>
               <h2>{editing.title || "Nueva evaluación"}</h2>
@@ -512,7 +539,10 @@ export function ExamEditor() {
                 type="button"
                 className="secondary"
                 disabled={busy || !questions.length}
-                onClick={previewPdf}
+                onClick={() => {
+                  setTab("Vista previa");
+                  void previewPdf();
+                }}
               >
                 Vista previa PDF
               </button>
@@ -533,345 +563,489 @@ export function ExamEditor() {
                   }
                 }}
               >
-                Cerrar editor
+                Volver a evaluaciones
               </button>
             </div>
           </div>
-          <fieldset disabled={busy}>
-            <legend>Datos y formato del examen</legend>
-            <label>
-              Título de la evaluación
-              <input
-                value={editing.title}
-                onChange={(e) => change("title", e.target.value)}
-                placeholder="Nombre para identificar la evaluación"
-                required
-                maxLength={200}
-              />
-            </label>
-            <CatalogInput
-              kind="institution"
-              name="institution"
-              label="Institución"
-              value={String(editing.settings.institution ?? "COLEGIO CRAMER")}
-              onChange={(v) => setting("institution", v)}
-            />
-            <div className="form-grid">
-              <AssetSelect
-                kind="headerFirst"
-                label="Encabezado de la primera página"
-                value={String(design.headerFirst ?? "")}
-                onChange={(v) => decoration("headerFirst", v)}
-              />
-              <AssetSelect
-                kind="headerFollowing"
-                label="Encabezado desde la segunda página"
-                value={String(design.headerFollowing ?? "")}
-                onChange={(v) => decoration("headerFollowing", v)}
-              />
-            </div>
-            <label>
-              INDICACIONES (opcional)
-              <textarea
-                rows={3}
-                value={String(editing.settings.instructions ?? "")}
-                onChange={(e) => setting("instructions", e.target.value)}
-              />
-            </label>
-            <div className="form-grid">
-              <AssetSelect
-                kind="centralImage"
-                label="Imagen central de fondo"
-                value={String(design.centralImage ?? "")}
-                onChange={(v) => decoration("centralImage", v)}
-              />
-              <AssetSelect
-                kind="watermark"
-                label="Marca de agua al pie"
-                value={String(design.watermark ?? "")}
-                onChange={(v) => decoration("watermark", v)}
-              />
-            </div>
-            <div className="form-grid">
-              {[
-                ["level", "Nivel"],
-                ["grade", "Grado"],
-                ["section", "Sección"],
-                ["area", "Área"],
-                ["bimester", "Bimestre"],
-                ["unit", "Unidad"],
-              ].map(([key, label]) => (
-                <CatalogInput
-                  key={key}
-                  kind={key}
-                  name={key}
-                  label={label}
-                  value={String(editing[key as keyof Exam] ?? "")}
-                  onChange={(v) => change(key as keyof Exam, v)}
-                />
-              ))}
-              <CatalogInput
-                kind="subarea"
-                name="subarea"
-                label="Subárea"
-                value={String(editing.settings.subarea ?? "")}
-                onChange={(v) => setting("subarea", v)}
-              />
-              <CatalogInput
-                kind="teacher"
-                name="teacherName"
-                label="Docente"
-                value={String(editing.settings.teacherName ?? "")}
-                onChange={(v) => setting("teacherName", v)}
-              />
-              <label>
-                Fecha
-                <input
-                  type="date"
-                  value={String(editing.settings.date ?? "")}
-                  onChange={(e) => setting("date", e.target.value)}
-                />
-              </label>
-              <label>
-                Tipo de marco
-                <select
-                  value={String(design.frame)}
-                  onChange={(e) => decoration("frame", e.target.value)}
-                >
-                  <option value="curved">Curvo</option>
-                  <option value="straight">Lineal</option>
-                  <option value="dotted">Punteado</option>
-                  <option value="none">Sin marco</option>
-                </select>
-              </label>
-            </div>
-            <details>
-              <summary>Datos del alumno y pie de página editables</summary>
-              <div className="form-grid">
-                <label>
-                  Etiqueta del alumno
-                  <input
-                    value={String(design.studentLabel)}
-                    onChange={(e) => decoration("studentLabel", e.target.value)}
-                  />
-                </label>
-                <label>
-                  Nombre del alumno (vacío para dejar línea)
-                  <input
-                    value={String(editing.settings.studentName ?? "")}
-                    onChange={(e) => setting("studentName", e.target.value)}
-                  />
-                </label>
-                {[
-                  ["email", "Correo"],
-                  ["phone", "Teléfono"],
-                  ["facebook", "Facebook o página web"],
-                  ["footerPageLabel", "Numeración: {pagina} y {total}"],
-                ].map(([key, label]) => (
-                  <label key={key}>
-                    {label}
+          <nav className="evaluation-tabs" aria-label="Secciones del editor">
+            {tabs.map((name) => (
+              <button
+                key={name}
+                type="button"
+                aria-pressed={tab === name}
+                onClick={() => setTab(name)}
+              >
+                {name}
+              </button>
+            ))}
+          </nav>
+          <div className="evaluation-layout">
+            <div className="evaluation-pane">
+              {tab === "Datos académicos" && (
+                <fieldset disabled={busy}>
+                  <legend>Datos académicos</legend>{" "}
+                  <label>
+                    Título de la evaluación
                     <input
+                      value={editing.title}
+                      onChange={(e) => change("title", e.target.value)}
+                      placeholder="Nombre para identificar la evaluación"
+                      required
                       maxLength={200}
-                      value={String(design[key as keyof typeof design] ?? "")}
-                      onChange={(e) => decoration(key, e.target.value)}
                     />
                   </label>
-                ))}
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={design.showFooter !== false}
-                    onChange={(e) => decoration("showFooter", e.target.checked)}
+                  <CatalogInput
+                    kind="institution"
+                    name="institution"
+                    label="Institución"
+                    value={String(
+                      editing.settings.institution ?? "COLEGIO CRAMER",
+                    )}
+                    onChange={(v) => setting("institution", v)}
                   />
-                  Mostrar pie de página institucional
-                </label>
-              </div>
-            </details>
-            <div className="form-grid">
-              <label>
-                Modo de puntaje
-                <select
-                  value={String(editing.settings.scoringMode ?? "manual")}
-                  onChange={(e) => setting("scoringMode", e.target.value)}
-                >
-                  <option value="manual">Puntaje por pregunta</option>
-                  <option value="automatic20">Distribuir 20 puntos</option>
-                  <option value="customTotal">
-                    Distribuir total personalizado
-                  </option>
-                </select>
-              </label>
-              <label>
-                Total personalizado
-                <input
-                  type="number"
-                  min={1}
-                  step="any"
-                  value={Number(editing.settings.total ?? 40)}
-                  onChange={(e) => setting("total", Number(e.target.value))}
-                />
-              </label>
-              <label>
-                Escala de la nota
-                <input
-                  type="number"
-                  min={1}
-                  step="any"
-                  value={editing.scale_maximum}
-                  onChange={(e) =>
-                    change("scale_maximum", Number(e.target.value))
-                  }
-                />
-              </label>
-              <label>
-                Distribución de preguntas
-                <select
-                  value={Number(editing.settings.columns ?? 2)}
-                  onChange={(e) => setting("columns", Number(e.target.value))}
-                >
-                  <option value={2}>Dos columnas (como la app)</option>
-                  <option value={1}>Una columna</option>
-                </select>
-              </label>
-            </div>
-          </fieldset>
-          <fieldset disabled={busy}>
-            <div className="section-title">
-              <h2>Preguntas de esta evaluación · {questions.length} / 250</h2>
-              <button
-                disabled={busy || questions.length >= 250}
-                onClick={() =>
-                  setQuestion({
-                    ...blankQuestion(),
-                    prompt: "",
-                    area: editing.area,
-                    subarea: String(editing.settings.subarea ?? ""),
-                  })
-                }
-              >
-                + Crear pregunta aquí
-              </button>
-            </div>
-            <details className="card exam-bank">
-              <summary>Agregar preguntas de mi banco</summary>
-              <input
-                placeholder="Buscar en el banco…"
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setBankPage(0);
-                }}
-              />
-              {bank.rows
-                .filter((r) => !r.payload.archived)
-                .map((r) => (
-                  <div className="version-row" key={r.id}>
-                    <span>
-                      {r.prompt}
-                      <small>
-                        {r.payload.area} · {r.payload.topic}
-                      </small>
-                    </span>
+                  <div className="form-grid">
+                    {[
+                      ["level", "Nivel"],
+                      ["grade", "Grado"],
+                      ["section", "Sección"],
+                      ["area", "Área"],
+                      ["bimester", "Bimestre"],
+                      ["unit", "Unidad"],
+                    ].map(([key, label]) => (
+                      <CatalogInput
+                        key={key}
+                        kind={key}
+                        name={key}
+                        label={label}
+                        value={String(editing[key as keyof Exam] ?? "")}
+                        onChange={(v) => change(key as keyof Exam, v)}
+                      />
+                    ))}
+                    <CatalogInput
+                      kind="subarea"
+                      name="subarea"
+                      label="Subárea"
+                      value={String(editing.settings.subarea ?? "")}
+                      onChange={(v) => setting("subarea", v)}
+                    />
+                    <CatalogInput
+                      kind="teacher"
+                      name="teacherName"
+                      label="Docente"
+                      value={String(editing.settings.teacherName ?? "")}
+                      onChange={(v) => setting("teacherName", v)}
+                    />
+                    <label>
+                      Fecha
+                      <input
+                        type="date"
+                        value={String(editing.settings.date ?? "")}
+                        onChange={(e) => setting("date", e.target.value)}
+                      />
+                    </label>
+                  </div>{" "}
+                  <label>
+                    INDICACIONES (opcional)
+                    <textarea
+                      rows={3}
+                      value={String(editing.settings.instructions ?? "")}
+                      onChange={(e) => setting("instructions", e.target.value)}
+                    />
+                  </label>
+                </fieldset>
+              )}
+              {tab === "Diseño del examen" && (
+                <fieldset disabled={busy}>
+                  <legend>Diseño del examen</legend>
+                  <h3>Recursos gráficos institucionales</h3>{" "}
+                  <div className="form-grid">
+                    <AssetSelect
+                      kind="headerFirst"
+                      label="Encabezado de la primera página"
+                      value={String(design.headerFirst ?? "")}
+                      onChange={(v) => decoration("headerFirst", v)}
+                    />
+                    <AssetSelect
+                      kind="headerFollowing"
+                      label="Encabezado desde la segunda página"
+                      value={String(design.headerFollowing ?? "")}
+                      onChange={(v) => decoration("headerFollowing", v)}
+                    />
+                  </div>
+                  <div className="form-grid">
+                    <AssetSelect
+                      kind="centralImage"
+                      label="Imagen central de fondo"
+                      value={String(design.centralImage ?? "")}
+                      onChange={(v) => decoration("centralImage", v)}
+                    />
+                    <AssetSelect
+                      kind="watermark"
+                      label="Marca de agua al pie"
+                      value={String(design.watermark ?? "")}
+                      onChange={(v) => decoration("watermark", v)}
+                    />
+                  </div>
+                  <h3>Distribución y formato</h3>
+                  <div className="form-grid">
+                    {" "}
+                    <label>
+                      Distribución de preguntas
+                      <select
+                        value={Number(editing.settings.columns ?? 2)}
+                        onChange={(e) =>
+                          setting("columns", Number(e.target.value))
+                        }
+                      >
+                        <option value={2}>Dos columnas (como la app)</option>
+                        <option value={1}>Una columna</option>
+                      </select>
+                    </label>
+                    <label>
+                      Tipo de marco
+                      <select
+                        value={String(design.frame)}
+                        onChange={(e) => decoration("frame", e.target.value)}
+                      >
+                        <option value="curved">Curvo</option>
+                        <option value="straight">Lineal</option>
+                        <option value="dotted">Punteado</option>
+                        <option value="none">Sin marco</option>
+                      </select>
+                    </label>
+                  </div>
+                  <details>
+                    <summary>
+                      Datos del alumno y pie de página editables
+                    </summary>
+                    <div className="form-grid">
+                      <label>
+                        Etiqueta del alumno
+                        <input
+                          value={String(design.studentLabel)}
+                          onChange={(e) =>
+                            decoration("studentLabel", e.target.value)
+                          }
+                        />
+                      </label>
+                      <label>
+                        Nombre del alumno (vacío para dejar línea)
+                        <input
+                          value={String(editing.settings.studentName ?? "")}
+                          onChange={(e) =>
+                            setting("studentName", e.target.value)
+                          }
+                        />
+                      </label>
+                      {[
+                        ["email", "Correo"],
+                        ["phone", "Teléfono"],
+                        ["facebook", "Facebook o página web"],
+                        ["footerPageLabel", "Numeración: {pagina} y {total}"],
+                      ].map(([key, label]) => (
+                        <label key={key}>
+                          {label}
+                          <input
+                            maxLength={200}
+                            value={String(
+                              design[key as keyof typeof design] ?? "",
+                            )}
+                            onChange={(e) => decoration(key, e.target.value)}
+                          />
+                        </label>
+                      ))}
+                      <label className="check">
+                        <input
+                          type="checkbox"
+                          checked={design.showFooter !== false}
+                          onChange={(e) =>
+                            decoration("showFooter", e.target.checked)
+                          }
+                        />
+                        Mostrar pie de página institucional
+                      </label>
+                    </div>
+                  </details>
+                </fieldset>
+              )}
+              {tab === "Calificación" && (
+                <fieldset disabled={busy}>
+                  <legend>Calificación</legend>{" "}
+                  <div className="form-grid">
+                    <label>
+                      Modo de puntaje
+                      <select
+                        value={String(editing.settings.scoringMode ?? "manual")}
+                        onChange={(e) => setting("scoringMode", e.target.value)}
+                      >
+                        <option value="manual">Puntaje por pregunta</option>
+                        <option value="automatic20">
+                          Distribuir 20 puntos
+                        </option>
+                        <option value="customTotal">
+                          Distribuir total personalizado
+                        </option>
+                      </select>
+                    </label>
+                    <label>
+                      Total personalizado
+                      <input
+                        type="number"
+                        min={1}
+                        step="any"
+                        value={Number(editing.settings.total ?? 40)}
+                        onChange={(e) =>
+                          setting("total", Number(e.target.value))
+                        }
+                      />
+                    </label>
+                    <label>
+                      Escala de la nota
+                      <input
+                        type="number"
+                        min={1}
+                        step="any"
+                        value={editing.scale_maximum}
+                        onChange={(e) =>
+                          change("scale_maximum", Number(e.target.value))
+                        }
+                      />
+                    </label>
+                  </div>
+                </fieldset>
+              )}{" "}
+              {tab === "Preguntas" && (
+                <fieldset disabled={busy}>
+                  <div className="section-title">
+                    <h2>
+                      Preguntas de esta evaluación · {questions.length} / 250
+                    </h2>
                     <button
-                      className="secondary"
-                      disabled={
-                        questions.some((q) => q.id === r.id) ||
-                        questions.length >= 250
-                      }
+                      disabled={busy || questions.length >= 250}
                       onClick={() =>
-                        updateQuestions([
-                          ...questions,
-                          structuredClone(r.payload),
-                        ])
+                        setQuestion({
+                          ...blankQuestion(),
+                          prompt: "",
+                          area: editing.area,
+                          subarea: String(editing.settings.subarea ?? ""),
+                        })
                       }
                     >
-                      {questions.some((q) => q.id === r.id)
-                        ? "Agregada"
-                        : "Agregar"}
+                      + Crear pregunta aquí
                     </button>
                   </div>
-                ))}
-              <Pager
-                page={bankPage}
-                count={bank.count}
-                setPage={setBankPage}
-                pageSize={pageSize}
-              />
-            </details>
-            <p className="muted">
-              Las preguntas se guardan con la evaluación. Marca «Guardar también
-              en el banco» solo para las que quieras reutilizar allí.
-            </p>
-            {questions.map((q, i) => (
-              <article className="exam-question" key={q.id}>
-                <div>
-                  <strong>
-                    {i + 1}. {q.prompt}
-                  </strong>
-                  <small>
-                    {q.area} · {q.topic} · {q.score} puntos
-                  </small>
-                  <label className="check">
+                  <details className="card exam-bank">
+                    <summary>Agregar preguntas de mi banco</summary>
                     <input
-                      type="checkbox"
-                      checked={bankIds.includes(q.id)}
+                      placeholder="Buscar en el banco…"
+                      value={query}
                       onChange={(e) => {
-                        setBankIds((ids) =>
-                          e.target.checked
-                            ? [...ids, q.id]
-                            : ids.filter((id) => id !== q.id),
-                        );
-                        setDirty(true);
+                        setQuery(e.target.value);
+                        setBankPage(0);
                       }}
                     />
-                    Guardar también en mi banco
-                  </label>
-                </div>
-                <div className="actions">
-                  <button className="secondary" onClick={() => setQuestion(q)}>
-                    Editar
-                  </button>
-                  <button
-                    className="text-button"
-                    disabled={!i}
-                    onClick={() => {
-                      const a = [...questions];
-                      [a[i - 1], a[i]] = [a[i], a[i - 1]];
-                      updateQuestions(a);
-                    }}
-                  >
-                    ↑
-                  </button>
-                  <button
-                    className="text-button"
-                    disabled={i === questions.length - 1}
-                    onClick={() => {
-                      const a = [...questions];
-                      [a[i + 1], a[i]] = [a[i], a[i + 1]];
-                      updateQuestions(a);
-                    }}
-                  >
-                    ↓
-                  </button>
-                  <button
-                    className="text-button"
-                    onClick={() => {
-                      updateQuestions(questions.filter((p) => p.id !== q.id));
-                      setBankIds((ids) => ids.filter((id) => id !== q.id));
-                    }}
-                  >
-                    Quitar
-                  </button>
-                </div>
-              </article>
-            ))}
-          </fieldset>
-          <button disabled={busy} onClick={save}>
-            Guardar evaluación y preguntas
-          </button>
+                    {bank.rows
+                      .filter((r) => !r.payload.archived)
+                      .map((r) => (
+                        <div className="version-row" key={r.id}>
+                          <span>
+                            {r.prompt}
+                            <small>
+                              {r.payload.area} · {r.payload.topic}
+                            </small>
+                          </span>
+                          <button
+                            className="secondary"
+                            disabled={
+                              questions.some((q) => q.id === r.id) ||
+                              questions.length >= 250
+                            }
+                            onClick={() =>
+                              updateQuestions([
+                                ...questions,
+                                structuredClone(r.payload),
+                              ])
+                            }
+                          >
+                            {questions.some((q) => q.id === r.id)
+                              ? "Agregada"
+                              : "Agregar"}
+                          </button>
+                        </div>
+                      ))}
+                    <Pager
+                      page={bankPage}
+                      count={bank.count}
+                      setPage={setBankPage}
+                      pageSize={pageSize}
+                    />
+                  </details>
+                  <p className="muted">
+                    Las preguntas se guardan con la evaluación. Marca «Guardar
+                    también en el banco» solo para las que quieras reutilizar
+                    allí.
+                  </p>
+                  {questions.map((q, i) => (
+                    <article className="exam-question" key={q.id}>
+                      <div>
+                        <strong>
+                          {i + 1}. {q.prompt}
+                        </strong>
+                        <small>
+                          {q.area} · {q.topic} · {q.score} puntos
+                        </small>
+                        <label className="check">
+                          <input
+                            type="checkbox"
+                            checked={bankIds.includes(q.id)}
+                            onChange={(e) => {
+                              setBankIds((ids) =>
+                                e.target.checked
+                                  ? [...ids, q.id]
+                                  : ids.filter((id) => id !== q.id),
+                              );
+                              setPreview("");
+                              setDirty(true);
+                            }}
+                          />
+                          Guardar también en mi banco
+                        </label>
+                      </div>
+                      <div className="actions">
+                        <button
+                          className="secondary"
+                          onClick={() => setQuestion(q)}
+                        >
+                          Editar
+                        </button>
+                        <button
+                          className="text-button"
+                          disabled={!i}
+                          onClick={() => {
+                            const a = [...questions];
+                            [a[i - 1], a[i]] = [a[i], a[i - 1]];
+                            updateQuestions(a);
+                          }}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          className="text-button"
+                          disabled={i === questions.length - 1}
+                          onClick={() => {
+                            const a = [...questions];
+                            [a[i + 1], a[i]] = [a[i], a[i + 1]];
+                            updateQuestions(a);
+                          }}
+                        >
+                          ↓
+                        </button>
+                        <button
+                          className="text-button"
+                          onClick={() => {
+                            if (
+                              !window.confirm(
+                                "¿Quitar esta pregunta de la evaluación?",
+                              )
+                            )
+                              return;
+                            updateQuestions(
+                              questions.filter((p) => p.id !== q.id),
+                            );
+                            setBankIds((ids) =>
+                              ids.filter((id) => id !== q.id),
+                            );
+                          }}
+                        >
+                          Quitar
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </fieldset>
+              )}
+              {tab === "Vista previa" && (
+                <section className="evaluation-preview">
+                  <h3>Vista previa del documento</h3>
+                  <div className="actions">
+                    <button
+                      disabled={busy || !questions.length}
+                      onClick={previewPdf}
+                    >
+                      {preview
+                        ? "Actualizar vista previa"
+                        : "Generar vista previa"}
+                    </button>
+                    {preview && (
+                      <a
+                        className="button secondary"
+                        href={preview}
+                        download="evaluacion-cramer.pdf"
+                      >
+                        Descargar PDF
+                      </a>
+                    )}
+                  </div>
+                  {preview ? (
+                    <iframe
+                      title="Evaluación institucional"
+                      src={preview + "#view=FitH"}
+                    />
+                  ) : (
+                    <p className="muted">
+                      {questions.length
+                        ? "Genera el PDF con los datos actuales del editor."
+                        : "Agrega una pregunta para generar el PDF."}
+                    </p>
+                  )}
+                </section>
+              )}
+            </div>
+            <aside className="evaluation-summary">
+              <details>
+                <summary>Resumen de la evaluación</summary>
+                <dl>
+                  {[
+                    [
+                      "Institución",
+                      editing.settings.institution ?? "COLEGIO CRAMER",
+                    ],
+                    ["Nivel", editing.level],
+                    [
+                      "Grado y sección",
+                      [editing.grade, editing.section]
+                        .filter(Boolean)
+                        .join(" · "),
+                    ],
+                    ["Área", editing.area],
+                    ["Bimestre", editing.bimester],
+                    ["Preguntas", questions.length],
+                    [
+                      "Puntaje total",
+                      editing.settings.scoringMode === "automatic20"
+                        ? 20
+                        : editing.settings.scoringMode === "customTotal"
+                          ? (editing.settings.total ?? 40)
+                          : questions.reduce((sum, q) => sum + q.score, 0),
+                    ],
+                    ["Escala", editing.scale_maximum],
+                    ["Columnas", editing.settings.columns ?? 2],
+                  ].map(([label, value]) => (
+                    <div key={String(label)}>
+                      <dt>{String(label)}</dt>
+                      <dd>{String(value || (value === 0 ? 0 : "—"))}</dd>
+                    </div>
+                  ))}
+                </dl>
+                {!editing.title.trim() && (
+                  <p className="muted">Falta el título de la evaluación.</p>
+                )}
+              </details>
+            </aside>
+          </div>
         </section>
       )}
-      {active && (
+      {!editing && active && (
         <section className="card" ref={documentPanelRef}>
           <div className="section-title">
             <h2>Hoja OMR y PDF · {active.title}</h2>
@@ -944,92 +1118,146 @@ export function ExamEditor() {
           />
         </section>
       )}
-      <section className="card">
-        <div className="section-title">
-          <h2>Evaluaciones guardadas</h2>
-          <input
-            className="search"
-            placeholder="Buscar evaluación…"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(0);
-            }}
-          />
-        </div>
-        {loading ? (
-          <p>Cargando…</p>
-        ) : !rows.length ? (
-          <Empty />
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Evaluación</th>
-                  <th>Grupo</th>
-                  <th>Periodo</th>
-                  <th>Preguntas</th>
-                  <th scope="col" className="evaluation-actions">
-                    Acciones
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => (
-                  <tr key={r.id}>
-                    <td>
-                      <strong>{r.title}</strong>
-                    </td>
-                    <td>
-                      {r.grade} · {r.section}
-                    </td>
-                    <td>{r.bimester}</td>
-                    <td>{r.question_ids.length}</td>
-                    <td className="evaluation-actions">
-                      <div className="actions">
-                        <button
-                          type="button"
-                          className="secondary"
-                          disabled={busy}
-                          onClick={() => edit(r)}
-                        >
-                          Editar
-                        </button>
-                        <button
-                          type="button"
-                          className="secondary"
-                          disabled={busy}
-                          onClick={() => showDocuments(r)}
-                        >
-                          Ver PDF
-                        </button>
-                        <button
-                          type="button"
-                          className="danger"
-                          disabled={busy}
-                          onClick={() => {
-                            setExamToArchive(r);
-                            archiveDialogRef.current?.showModal();
-                          }}
-                        >
-                          Eliminar
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      {!editing && (
+        <section className="card">
+          <div className="section-title">
+            <h2>Mis evaluaciones · {count}</h2>
+            <input
+              className="search"
+              placeholder="Buscar evaluación…"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(0);
+              }}
+            />
           </div>
-        )}
-        <Pager
-          page={page}
-          count={count}
-          setPage={setPage}
-          pageSize={pageSize}
-        />
-      </section>
+          <details className="evaluation-filters">
+            <summary>Filtros y orden</summary>
+            <div className="form-grid">
+              {[
+                ["level", "Nivel"],
+                ["grade", "Grado"],
+                ["section", "Sección"],
+                ["area", "Área"],
+                ["bimester", "Bimestre"],
+              ].map(([key, label]) => (
+                <label key={key}>
+                  {label}
+                  <input
+                    value={filters[key] ?? ""}
+                    list={"exam-filter-" + key}
+                    onChange={(e) => {
+                      setFilters({ ...filters, [key]: e.target.value });
+                      setPage(0);
+                    }}
+                  />
+                  <datalist id={"exam-filter-" + key}>
+                    {catalog.options[key]?.map((v) => (
+                      <option key={v} value={v} />
+                    ))}
+                  </datalist>
+                </label>
+              ))}
+              <label>
+                Ordenar por
+                <select
+                  value={sort}
+                  onChange={(e) => {
+                    setSort(e.target.value);
+                    setPage(0);
+                  }}
+                >
+                  <option value="saved_at">Guardado más reciente</option>
+                  <option value="title">Título A–Z</option>
+                </select>
+              </label>
+            </div>
+          </details>
+          {loading ? (
+            <p>Cargando…</p>
+          ) : !rows.length ? (
+            <Empty />
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Evaluación</th>
+                    <th>Área</th>
+                    <th>Grupo</th>
+                    <th>Último guardado</th>
+                    <th>Periodo</th>
+                    <th>Preguntas</th>
+                    <th scope="col" className="evaluation-actions">
+                      Acciones
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.id}>
+                      <td>
+                        <strong>{r.title}</strong>
+                      </td>
+                      <td>{r.area || "—"}</td>
+                      <td>
+                        {[r.level, r.grade, r.section]
+                          .filter(Boolean)
+                          .join(" · ")}{" "}
+                      </td>
+                      <td>
+                        {new Date(r.saved_at).toLocaleDateString("es-PE", {
+                          timeZone: "America/Lima",
+                        })}
+                      </td>
+                      <td>{r.bimester}</td>
+                      <td>{r.question_ids.length}</td>
+                      <td className="evaluation-actions">
+                        <div className="actions">
+                          <button
+                            type="button"
+                            className="secondary"
+                            disabled={busy}
+                            onClick={() => edit(r)}
+                          >
+                            Editar
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary"
+                            disabled={busy}
+                            onClick={() => showDocuments(r)}
+                          >
+                            Ver PDF
+                          </button>
+                          <button
+                            type="button"
+                            className="danger"
+                            disabled={busy}
+                            onClick={() => {
+                              setExamToArchive(r);
+                              archiveDialogRef.current?.showModal();
+                            }}
+                          >
+                            Eliminar
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <Pager
+            page={page}
+            count={count}
+            setPage={setPage}
+            pageSize={pageSize}
+          />
+        </section>
+      )}
       <DeleteConfirmation
         dialogRef={archiveDialogRef}
         title="Eliminar evaluación de la lista"
