@@ -59,6 +59,7 @@ async function saveTranscript(scanId: string, text: string) {
 type QuestionFilter = "all" | "pending" | "doubtful" | "reviewed";
 
 export function Results({ mode, target }: { mode: string; target?: string }) {
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
   const { id: ownerId } = useWorkspace();
   type ReviewLocation = Pick<
     ResultRow,
@@ -750,36 +751,23 @@ export function Results({ mode, target }: { mode: string; target?: string }) {
               />
             </label>
           </div>
-          {mode !== "correccion" && (
-            <details className="bi-filters">
-              <summary>Más filtros</summary>
-              <div className="result-filter-grid">
-                {(
-                  [
-                    ["area", "Área"],
-                    ["grade", "Grado"],
-                    ["section", "Sección"],
-                    ["bimester", "Bimestre"],
-                  ] as const
-                ).map(([key, label]) => (
-                  <label key={key}>
-                    {label}
-                    <input
-                      maxLength={200}
-                      value={filters[key]}
-                      onChange={(e) => filter(key, e.target.value)}
-                    />
-                  </label>
-                ))}
-              </div>
-            </details>
-          )}
           {invalidDates && (
             <p className="error" role="alert">
               La fecha final debe ser igual o posterior a la inicial.
             </p>
           )}
           <div className="result-filter-actions">
+            {mode !== "correccion" && (
+              <button
+                type="button"
+                className="secondary"
+                aria-expanded={showMoreFilters}
+                aria-controls="result-extra-filters"
+                onClick={() => setShowMoreFilters((open) => !open)}
+              >
+                Más filtros
+              </button>
+            )}
             {mode !== "correccion" && (
               <label className="result-pending-filter">
                 <input
@@ -819,6 +807,29 @@ export function Results({ mode, target }: { mode: string; target?: string }) {
               </button>
             )}
           </div>
+          {mode !== "correccion" && (
+            <div hidden={!showMoreFilters} id="result-extra-filters">
+              <div className="result-filter-grid">
+                {(
+                  [
+                    ["area", "Área"],
+                    ["grade", "Grado"],
+                    ["section", "Sección"],
+                    ["bimester", "Bimestre"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label key={key}>
+                    {label}
+                    <input
+                      maxLength={200}
+                      value={filters[key]}
+                      onChange={(e) => filter(key, e.target.value)}
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
       )}
       {mode !== "correccion" && summary && (

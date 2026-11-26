@@ -2139,6 +2139,7 @@ textarea {
 
 .result-filter-actions .result-pending-filter {
   display: inline-flex;
+  flex-direction: row;
   align-items: center;
   gap: 0.5rem;
   min-height: 2.5rem;
@@ -2249,3 +2250,7 @@ button.action-trigger {width:34px;height:34px;min-height:34px;flex:none;padding:
 .evaluation-filters {margin-bottom:1rem}
 @media(min-width:901px){.evaluation-summary details::details-content{content-visibility:visible}.evaluation-summary summary{list-style:none}}
 @media(max-width:900px){.evaluation-layout{grid-template-columns:minmax(0,1fr)}.evaluation-summary{position:static;grid-row:1}.evaluation-studio .editor-toolbar{position:static}}
+
+#result-extra-filters:not([hidden]) {
+  margin-top: 1rem;
+}
