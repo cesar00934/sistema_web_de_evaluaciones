@@ -2,18 +2,25 @@
 
 import dynamic from "next/dynamic";
 
-const Records = dynamic(() => import("./records").then((m) => m.Records));
-const ExamEditor = dynamic(() =>
-  import("./exam-editor").then((m) => m.ExamEditor),
-);
-const Scanner = dynamic(() => import("./scanner").then((m) => m.Scanner));
-const Results = dynamic(() => import("./results").then((m) => m.Results));
-const AdminPanel = dynamic(() =>
-  import("./admin-panel").then((m) => m.AdminPanel),
-);
-const QuestionBank = dynamic(() =>
-  import("./question-bank").then((m) => m.QuestionBank),
-);
+const modules = {
+  alumnos: () => import("./records").then((m) => m.Records),
+  examenes: () => import("./exam-editor").then((m) => m.ExamEditor),
+  escaner: () => import("./scanner").then((m) => m.Scanner),
+  resultados: () => import("./results").then((m) => m.Results),
+  administracion: () => import("./admin-panel").then((m) => m.AdminPanel),
+  preguntas: () => import("./question-bank").then((m) => m.QuestionBank),
+};
+export function preloadModule(slug: string) {
+  const key = slug === "correccion" ? "resultados" : slug;
+  if (Object.hasOwn(modules, key))
+    void modules[key as keyof typeof modules]().catch(() => {});
+}
+const Records = dynamic(modules.alumnos);
+const ExamEditor = dynamic(modules.examenes);
+const Scanner = dynamic(modules.escaner);
+const Results = dynamic(modules.resultados);
+const AdminPanel = dynamic(modules.administracion);
+const QuestionBank = dynamic(modules.preguntas);
 
 export function WorkspaceModule({
   module,

@@ -84,6 +84,7 @@ export function ExamEditor({ target }: { target?: string }) {
     sort === "title",
     filters,
   );
+  const [bankOpen, setBankOpen] = useState(false);
   const bank = useRows<{ id: string; prompt: string; payload: Question }>(
     "questions",
     "id,prompt,payload",
@@ -93,6 +94,9 @@ export function ExamEditor({ target }: { target?: string }) {
     "prompt",
     undefined,
     pageSize,
+    true,
+    undefined,
+    Boolean(editing && tab === "Preguntas" && bankOpen),
   );
   useEffect(() => {
     void browserClient()
@@ -834,7 +838,11 @@ export function ExamEditor({ target }: { target?: string }) {
                       + Crear pregunta aquí
                     </button>
                   </div>
-                  <details className="card exam-bank">
+                  <details
+                    className="card exam-bank"
+                    open={bankOpen}
+                    onToggle={(e) => setBankOpen(e.currentTarget.open)}
+                  >
                     <summary>Agregar preguntas de mi banco</summary>
                     <input
                       placeholder="Buscar en el banco…"

@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { preloadModule } from "./workspace-module";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import {
@@ -154,6 +155,8 @@ export function Shell({
           {links.map(([slug, label, Icon]) => (
             <Link
               prefetch={false}
+              onMouseEnter={() => preloadModule(slug)}
+              onFocus={() => preloadModule(slug)}
               key={slug}
               href={`/sistema${slug ? `/${slug}` : ""}`}
               onClick={() => setOpen(false)}
@@ -168,6 +171,8 @@ export function Shell({
           {role === "admin" && (
             <Link
               className={path === "/sistema/administracion" ? "active" : ""}
+              onMouseEnter={() => preloadModule("administracion")}
+              onFocus={() => preloadModule("administracion")}
               href="/sistema/administracion"
               prefetch={false}
               onClick={() => setOpen(false)}

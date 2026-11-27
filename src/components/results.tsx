@@ -200,10 +200,50 @@ export function Results({ mode, target }: { mode: string; target?: string }) {
     };
   }, [ownerId, studentSearch]);
 
+  const [summaryRevision, setSummaryRevision] = useState(0);
+  useEffect(() => {
+    if (invalidDates || mode === "correccion") return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setSummary(null);
+      const db = browserClient();
+
+      const { data: summary, error: se } = await db
+        .rpc("academic_dashboard", {
+          p_threshold: threshold,
+          p_area: filters.area,
+          p_bimester: filters.bimester,
+          p_grade: filters.grade,
+          p_section: filters.section,
+          p_student: filters.student,
+          p_version: filters.version,
+          p_pending: filters.pending,
+          p_from: filters.from ? `${filters.from}T00:00:00-05:00` : null,
+          p_until: filters.until
+            ? new Date(
+                Date.parse(`${filters.until}T00:00:00-05:00`) + 86400000,
+              ).toISOString()
+            : null,
+        })
+        .abortSignal(controller.signal);
+      if (controller.signal.aborted) return;
+      if (se) {
+        setMessage(
+          "No se pudo actualizar el análisis académico. Los resultados individuales están disponibles. " +
+            errorText(se),
+        );
+        return;
+      }
+      setSummary(summary);
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [filters, invalidDates, mode, threshold, summaryRevision]);
   const load = useCallback(async () => {
     if (invalidDates) return;
     setLoadingResults(true);
-    setSummary(null);
     const request = ++resultsRequestRef.current;
     try {
       const db = browserClient();
@@ -217,32 +257,6 @@ export function Results({ mode, target }: { mode: string; target?: string }) {
       if (error) throw error;
       setRows(data as unknown as ResultRow[]);
       setCount(count ?? 0);
-      if (mode === "correccion") return;
-      const { data: summary, error: se } = await db.rpc("academic_dashboard", {
-        p_threshold: threshold,
-        p_area: filters.area,
-        p_bimester: filters.bimester,
-        p_grade: filters.grade,
-        p_section: filters.section,
-        p_student: filters.student,
-        p_version: filters.version,
-        p_pending: filters.pending,
-        p_from: filters.from ? `${filters.from}T00:00:00-05:00` : null,
-        p_until: filters.until
-          ? new Date(
-              Date.parse(`${filters.until}T00:00:00-05:00`) + 86400000,
-            ).toISOString()
-          : null,
-      });
-      if (request !== resultsRequestRef.current) return;
-      if (se) {
-        setMessage(
-          "No se pudo actualizar el análisis académico. Los resultados individuales están disponibles. " +
-            errorText(se),
-        );
-        return;
-      }
-      setSummary(summary);
     } catch (e) {
       if (request === resultsRequestRef.current) {
         setRows([]);
@@ -252,7 +266,7 @@ export function Results({ mode, target }: { mode: string; target?: string }) {
     } finally {
       if (request === resultsRequestRef.current) setLoadingResults(false);
     }
-  }, [filters, page, mode, invalidDates, threshold, sortOrder]);
+  }, [filters, page, invalidDates, sortOrder]);
   useEffect(() => {
     const timer = setTimeout(() => void load(), 0);
     return () => {
@@ -361,6 +375,7 @@ export function Results({ mode, target }: { mode: string; target?: string }) {
       if (error) throw error;
       setMessage("Corrección guardada.");
       await open(review.result);
+      setSummaryRevision((v) => v + 1);
       await load();
       return true;
     } catch (e) {
@@ -409,6 +424,7 @@ export function Results({ mode, target }: { mode: string; target?: string }) {
         setLocation(null);
       }
       setMessage("Resultado e imágenes eliminados.");
+      setSummaryRevision((v) => v + 1);
       if (page > 0 && rows.length === 1) setPage(page - 1);
       else await load();
     } catch (e) {
@@ -1015,6 +1031,7 @@ export function Results({ mode, target }: { mode: string; target?: string }) {
                               );
                               if (error) throw error;
                               await open(review.result);
+                              setSummaryRevision((v) => v + 1);
                               await load();
                               setMessage("Lectura seleccionada.");
                             } catch (error) {
@@ -1135,7 +1152,13 @@ export function Results({ mode, target }: { mode: string; target?: string }) {
                 <option value="grade">Nota registrada más alta</option>
               </select>
             </label>
-            <button className="text-button" onClick={() => load()}>
+            <button
+              className="text-button"
+              onClick={() => {
+                setSummaryRevision((v) => v + 1);
+                void load();
+              }}
+            >
               Actualizar
             </button>
           </div>

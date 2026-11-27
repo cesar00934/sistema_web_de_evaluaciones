@@ -38,6 +38,7 @@ async function main() {
     "014_dashboard.sql",
     "015_admin_membership.sql",
     "016_home_activity.sql",
+    "017_result_navigation_indexes.sql",
   ])
     await db.exec(await readFile(`supabase/migrations/${name}`, "utf8"));
   const u = "11111111-1111-4111-8111-111111111111",

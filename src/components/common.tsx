@@ -89,6 +89,7 @@ export function useRows<T>(
   pageSize = TABLE_PAGE_SIZE,
   ascending = true,
   exactFilters?: Record<string, string>,
+  enabled = true,
 ) {
   const { id: ownerId } = useWorkspace();
   const pendingRequest = useRef<AbortController | null>(null);
@@ -97,6 +98,7 @@ export function useRows<T>(
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true);
   const load = useCallback(async () => {
+    if (!enabled) return;
     pendingRequest.current?.abort();
     const request = new AbortController();
     pendingRequest.current = request;
@@ -138,14 +140,18 @@ export function useRows<T>(
     pageSize,
     ascending,
     exactFilters,
+    enabled,
   ]);
   useEffect(() => {
-    const t = setTimeout(() => void load(), filter ? 250 : 0);
+    const t = setTimeout(
+      () => void load(),
+      filter || Object.values(exactFilters ?? {}).some(Boolean) ? 250 : 0,
+    );
     return () => {
       clearTimeout(t);
       pendingRequest.current?.abort();
     };
-  }, [filter, load]);
+  }, [exactFilters, filter, load]);
   return { rows, count, error, loading, load };
 }
 export function download(data: Blob, name: string) {
