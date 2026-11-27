@@ -46,7 +46,8 @@ export function Scanner() {
     [streaming, setStreaming] = useState(false),
     [ocr, setOcr] = useTabState("scanner-ocr", false);
   const student = confirmedStudent?.id ?? "";
-  const video = useRef<HTMLVideoElement>(null),
+  const nativeCamera = useRef<HTMLInputElement>(null),
+    video = useRef<HTMLVideoElement>(null),
     stream = useRef<MediaStream | null>(null),
     pendingRef = useRef<PendingImage[]>([]),
     staging = useRef(false),
@@ -255,13 +256,13 @@ export function Scanner() {
         video: deviceId
           ? {
               deviceId: { exact: deviceId },
-              width: { ideal: 1920 },
-              height: { ideal: 1080 },
+              width: { ideal: 2560 },
+              height: { ideal: 1920 },
             }
           : {
               facingMode: { ideal: "environment" },
-              width: { ideal: 1920 },
-              height: { ideal: 1080 },
+              width: { ideal: 2560 },
+              height: { ideal: 1920 },
             },
         audio: false,
       });
@@ -465,9 +466,9 @@ export function Scanner() {
                 <Camera size={48} />
                 <h3>Carga o captura la hoja</h3>
                 <p>
-                  Cámara del celular o computadora.
+                  Encuadra los cuatro marcadores y el QR.
                   <br />
-                  También puedes seleccionar imágenes.
+                  Toca la hoja para enfocar en la cámara del celular y dispara cuando el texto se vea nítido.
                 </p>
               </div>
             )}
@@ -475,11 +476,29 @@ export function Scanner() {
           <div className="actions">
             <button
               disabled={busy || preparing}
-              onClick={() => (streaming ? capture() : start())}
+              onClick={() => {
+                if (streaming) void capture();
+                else if (navigator.maxTouchPoints > 0 && nativeCamera.current && "capture" in nativeCamera.current)
+                  nativeCamera.current.click();
+                else void start();
+              }}
             >
               <Camera size={17} />
               {streaming ? "Capturar hoja" : "Abrir cámara"}
             </button>
+            <input
+              ref={nativeCamera}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              capture="environment"
+              hidden
+              disabled={busy || preparing}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void stage([file]);
+              }}
+            />
             {streaming && (
               <button className="secondary" onClick={stop}>
                 Detener
