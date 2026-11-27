@@ -13,22 +13,30 @@ export function PrivateImage({
   thumbnail?: string | null;
   autoLoad?: boolean;
 }) {
-  const [url, setUrl] = useState(""),
-    [message, setMessage] = useState(""),
-    [full, setFull] = useState(false),
-    [attempt, setAttempt] = useState(0);
+  const [full, setFull] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const source = full ? path : (thumbnail ?? path);
+  const requestKey = JSON.stringify([bucket, source, autoLoad, attempt]);
+  const [result, setResult] = useState<{
+    key: string;
+    url?: string;
+    message?: string;
+  } | null>(null);
+  const current = result?.key === requestKey ? result : null;
+  const url = current?.url;
+  const message = current?.message;
+  const unavailable =
+    "Imagen no disponible. Las respuestas y notas se conservan.";
   useEffect(() => {
     if (!autoLoad && !attempt) return;
     const request = new AbortController();
     let objectUrl = "";
-    setUrl("");
-    setMessage("");
     async function load() {
       try {
         const { data, error } = await browserClient()
           .storage.from(bucket)
           .download(
-            full ? path : (thumbnail ?? path),
+            source,
             {},
             {
               signal: request.signal,
@@ -38,12 +46,10 @@ export function PrivateImage({
         if (request.signal.aborted) return;
         if (error || !data) throw error;
         objectUrl = URL.createObjectURL(data);
-        setUrl(objectUrl);
+        setResult({ key: requestKey, url: objectUrl });
       } catch {
         if (!request.signal.aborted)
-          setMessage(
-            "Imagen no disponible. Las respuestas y notas se conservan.",
-          );
+          setResult({ key: requestKey, message: unavailable });
       }
     }
     void load();
@@ -51,7 +57,7 @@ export function PrivateImage({
       request.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [autoLoad, path, bucket, thumbnail, full, attempt]);
+  }, [autoLoad, attempt, bucket, source, requestKey]);
   return (
     <div>
       {url ? (
@@ -61,10 +67,7 @@ export function PrivateImage({
           className="private-image"
           alt="Adjunto académico"
           onError={() => {
-            setUrl("");
-            setMessage(
-              "Imagen no disponible. Las respuestas y notas se conservan.",
-            );
+            setResult({ key: requestKey, message: unavailable });
           }}
         />
       ) : (
