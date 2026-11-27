@@ -60,20 +60,6 @@ function markers(image: Raster, g: Uint8Array): Point[] {
     }
   }
   const radius = Math.max(12, Math.round(w * 0.025));
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      const l = Math.max(0, x - radius),
-        r = Math.min(w, x + radius + 1),
-        t = Math.max(0, y - radius),
-        b = Math.min(h, y + radius + 1),
-        mean =
-          (integral[b * stride + r] -
-            integral[t * stride + r] -
-            integral[b * stride + l] +
-            integral[t * stride + l]) /
-          ((r - l) * (b - t));
-      mask[y * w + x] = +(g[y * w + x] < mean - Math.max(8, mean * 0.12));
-    }
   const regions = [
       [0, 0, 0.28, 0.32, 0.1, 0.12],
       [0.72, 0, 1, 0.32, 0.9, 0.12],
@@ -88,6 +74,20 @@ function markers(image: Raster, g: Uint8Array): Point[] {
       rw = Math.ceil(r * w) - left,
       rh = Math.ceil(b * h) - top,
       seen = new Uint8Array(rw * rh);
+    for (let y = top; y < top + rh; y++)
+      for (let x = left; x < left + rw; x++) {
+        const l = Math.max(0, x - radius),
+          r = Math.min(w, x + radius + 1),
+          t = Math.max(0, y - radius),
+          b = Math.min(h, y + radius + 1),
+          mean =
+            (integral[b * stride + r] -
+              integral[t * stride + r] -
+              integral[b * stride + l] +
+              integral[t * stride + l]) /
+            ((r - l) * (b - t));
+        mask[y * w + x] = +(g[y * w + x] < mean - Math.max(8, mean * 0.12));
+      }
     let best: Point | undefined,
       bestScore = -Infinity;
     for (let yy = 0; yy < rh; yy++)

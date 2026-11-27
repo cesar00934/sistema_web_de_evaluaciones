@@ -1,5 +1,5 @@
 import { cropWrittenAnswers } from "../lib/written-crops";
-import { readSheetIdentity } from "../lib/sheet-identity";
+import { locateSheet } from "../lib/sheet-identity";
 import { type SheetPage } from "../lib/domain";
 import { processOmr } from "../lib/omr";
 const ctx = self as unknown as {
@@ -8,21 +8,15 @@ const ctx = self as unknown as {
 };
 ctx.onmessage = async (e) => {
   try {
-    const {
-      file,
-      pages,
-      examId,
-      versionId,
-      pageNumber,
-      readWritten,
-    } = e.data as {
-      file: File;
-      pages: SheetPage[];
-      examId: string;
-      versionId: string;
-      pageNumber: number;
-      readWritten: boolean;
-    };
+    const { file, pages, examId, versionId, pageNumber, readWritten } =
+      e.data as {
+        file: File;
+        pages: SheetPage[];
+        examId: string;
+        versionId: string;
+        pageNumber: number;
+        readWritten: boolean;
+      };
     const hash = Array.from(
       new Uint8Array(
         await crypto.subtle.digest("SHA-256", await file.arrayBuffer()),
@@ -54,14 +48,28 @@ ctx.onmessage = async (e) => {
       c.drawImage(bitmap, 0, 0, canvas.height, canvas.width);
     } else c.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     bitmap.close();
-    const raster = c.getImageData(0, 0, canvas.width, canvas.height),
-      identity = readSheetIdentity(raster);
+    const location = locateSheet(c);
+    if (!location)
+      throw Error("No se pudo confirmar el QR. Vuelve a capturar la hoja.");
+    const { identity } = location;
     if (
-      identity &&
-      (identity.examId !== examId || identity.versionId !== versionId)
+      identity.examId !== examId ||
+      identity.versionId !== versionId ||
+      identity.pageNumber !== pageNumber
     )
-      throw Error("El QR corresponde a otro examen o versión.");
-    const page = pages[(identity?.pageNumber ?? pageNumber) - 1];
+      throw Error(
+        "El QR no corresponde al examen, versi�n o p�gina confirmados.",
+      );
+    const raster = c.getImageData(0, 0, canvas.width, canvas.height);
+    if (location.upsideDown) {
+      // Reverse whole RGBA pixels in place to rotate exactly 180 degrees.
+      new Uint32Array(
+        raster.data.buffer,
+        raster.data.byteOffset,
+        raster.data.length / 4,
+      ).reverse();
+    }
+    const page = pages[identity.pageNumber - 1];
     if (!page) throw Error("Página fuera de la hoja.");
     let warning = "",
       answers;
