@@ -2122,9 +2122,13 @@ textarea {
 .bi-filters[open] summary{margin-bottom:1rem}.bi-export summary{border:1px solid #ccdcd6;border-radius:.45rem;padding:.5rem .8rem}
 .result-row-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 0.4rem;
+}
+.result-row-actions > button {
+  flex: none;
+  white-space: nowrap;
 }
 .bi-export .actions{margin-top:.4rem}
 .result-detail-table td:nth-last-child(4){font-variant-numeric:tabular-nums}
