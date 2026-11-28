@@ -75,6 +75,9 @@ export interface WrittenText {
   engine: string;
   warning?: string;
 }
+export function repetitiveReading(line: string) {
+  return /(.{1,12})\1{7,}/u.test(line.replace(/\s+/g, ""));
+}
 export function parseWrittenTranscript(value: string): WrittenText[] {
   try {
     const parsed = JSON.parse(value);
@@ -86,7 +89,11 @@ export function parseWrittenTranscript(value: string): WrittenText[] {
             typeof a.questionId === "string" &&
             typeof a.label === "string" &&
             typeof a.text === "string",
-        )
+        ).map((entry: WrittenText) => {
+          const lines = entry.text.split("\n");
+          if (!lines.some(repetitiveReading)) return entry;
+          return { ...entry, text: lines.filter(line => !repetitiveReading(line)).join("\n"), warning: "Lectura parcial. Comprueba la respuesta en la hoja." };
+        })
       : [];
   } catch {
     return [];

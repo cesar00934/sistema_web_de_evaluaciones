@@ -7,13 +7,15 @@ const config: NextConfig = {
     "/api/pdf/*": ["./public/fonts/**/*", "./public/institutional/**/*"],
     "/api/reports": ["./public/fonts/**/*"],
     "/api/handwriting": [
+      "./resources/ocr/spa.traineddata",
+      "./node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js",
       "./node_modules/onnxruntime-node/package.json",
       "./node_modules/onnxruntime-node/dist/**/*.js",
       `./node_modules/onnxruntime-node/bin/napi-v6/${process.platform}/${process.arch}/onnxruntime_binding.node`,
       `./node_modules/onnxruntime-node/bin/napi-v6/${process.platform}/${process.arch}/{libonnxruntime.so*,libonnxruntime*.dylib,onnxruntime.dll}`,
     ],
   },
-  serverExternalPackages: ["@pdf-lib/fontkit", "@huggingface/transformers"],
+  serverExternalPackages: ["tesseract.js-core", "@pdf-lib/fontkit", "@huggingface/transformers"],
   async headers() {
     return [
       {

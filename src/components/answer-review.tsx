@@ -310,6 +310,7 @@ export function AnswerReview({
           {item.type === "openResponse" && text && (
             <p className="written-text">{text}</p>
           )}
+          {transcript?.text && transcript.warning && !existing && <p>{transcript.warning}</p>}
           {existing && (
             <p>
               Puntaje docente {existing.score} / {item.score}

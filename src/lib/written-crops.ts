@@ -41,7 +41,15 @@ export function writtenLines(source: Raster, top: number) {
         yy <= Math.min(height - 1, y + 1);
         yy++
       ) {
-        data.fill(255, yy * width * 4, (yy + 1) * width * 4);
+        // Estimate the printed rule's shade and retain darker pen strokes.
+        const shades = [];
+        for (let x = 0; x < width; x += 5) shades.push(data[(yy * width + x) * 4]);
+        shades.sort((a, b) => a - b);
+        const cutoff = shades[Math.floor(shades.length / 2)] - 35;
+        for (let x = 0; x < width; x++) {
+          const offset = (yy * width + x) * 4;
+          if (data[offset] >= cutoff) data.fill(255, offset, offset + 4);
+        }
       }
   const ink = Array.from({ length: height }, (_, y) => {
     let n = 0;

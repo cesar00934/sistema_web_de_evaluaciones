@@ -37,7 +37,7 @@ async function transcribeBatch(lines: Blob[]) {
       !payload.lines.every((line: unknown) => typeof line === "string")
     )
       throw Error("El lector devolvió una transcripción incompleta.");
-    return payload.lines as string[];
+    return (payload.lines as string[]).map((text, i) => ({ text, uncertain: payload.uncertain?.[i] === true }));
   }
 }
 
@@ -46,7 +46,7 @@ export async function recognizeHandwriting(
   progress: (text: string) => void,
 ): Promise<WrittenText[]> {
   const source = crops.flatMap((crop) => crop.lines);
-  const lines: string[] = [];
+  const lines: { text: string; uncertain: boolean }[] = [];
   for (let offset = 0; offset < source.length; offset += maxHandwritingLines) {
     progress("Leyendo respuestas manuscritas en el servidor…");
     lines.push(
@@ -57,15 +57,16 @@ export async function recognizeHandwriting(
   }
   let offset = 0;
   return crops.map((crop) => {
-    const text = lines.slice(offset, offset + crop.lines.length).join("\n");
+    const detected = lines.slice(offset, offset + crop.lines.length);
+    const text = detected.map(line => line.text).filter(Boolean).join("\n");
     offset += crop.lines.length;
     return {
       questionId: crop.questionId,
       label: crop.label,
       text,
-      engine: "TrOCR Base",
+      engine: "OCR del servidor",
       warning: text.trim()
-        ? undefined
+        ? detected.some(line => line.uncertain) ? "Lectura parcial. Comprueba las palabras y cifras en la hoja." : undefined
         : "No se reconoció texto legible. Revisa la respuesta.",
     };
   });

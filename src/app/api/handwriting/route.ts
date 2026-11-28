@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticated } from "@/lib/supabase/server";
-import {
-  decodeHandwritingLine,
-  readHandwritingLines,
-} from "@/lib/handwriting-server";
+import { repetitiveReading } from "@/lib/review-reading";
+import sharp from "sharp";
+import { readSpanishLine } from "@/lib/spanish-ocr.mjs";
 import {
   createHandwritingQueue,
   HandwritingBusy,
@@ -92,7 +91,12 @@ export async function POST(request: NextRequest) {
           )
         )
           throw Error("Recortes inválidos.");
-        return Promise.all(lines.map(decodeHandwritingLine));
+        return Promise.all(lines.map(async (file) => {
+          const source = sharp(Buffer.from(await file.arrayBuffer()), { limitInputPixels: 1_000_000 });
+          const meta = await source.metadata();
+          if (meta.format !== "png" || (meta.pages ?? 1) !== 1) throw Error("PNG inválido");
+          return source.flatten({ background: "#fff" }).resize({ height: 80, width: 2000, fit: "inside" }).png().toBuffer();
+        }));
       })
       .catch(() => null);
     if (!images)
@@ -100,9 +104,25 @@ export async function POST(request: NextRequest) {
         { error: "Los recortes de escritura no son válidos." },
         400,
       );
-    return respond({
-      lines: await readHandwritingLines(images, request.signal),
-    });
+    const lines: string[] = [];
+    const uncertain: boolean[] = [];
+    for (const png of images) {
+      request.signal.throwIfAborted();
+      const fast = await readSpanishLine(png);
+      let text = fast.confidence >= 45 ? fast.text : "";
+      if (!text && process.env.HANDWRITING_MODEL_CACHE_DIR) {
+        try {
+          const { decodeHandwritingLine, readHandwritingLines } = await import("@/lib/handwriting-server");
+          const image = await decodeHandwritingLine(new Blob([new Uint8Array(png)]));
+          text = (await readHandwritingLines([image], request.signal))[0] || text;
+        } catch {
+          console.warn("Handwriting fallback unavailable");
+        }
+      }
+      lines.push(repetitiveReading(text) ? "" : text);
+      uncertain.push(fast.confidence < 70 || !lines.at(-1));
+    }
+    return respond({ lines, uncertain });
   } catch (error) {
     if (error instanceof HandwritingBusy)
       return respond({ error: error.message }, 429);
