@@ -66,9 +66,8 @@ export function ExamEditor({ target }: { target?: string }) {
   const defaults = useRef<Record<string, unknown>>(defaultExamSettings());
   const archiveDialogRef = useRef<HTMLDialogElement>(null);
   const versionDialogRef = useRef<HTMLDialogElement>(null);
-  const preload = useRef<{
+  const preloadRef = useRef<{
     key: string;
-    time: number;
     result: ReturnType<typeof fetchVersions>;
   } | null>(null);
   const documentPanelRef = useRef<HTMLElement>(null);
@@ -342,10 +341,9 @@ export function ExamEditor({ target }: { target?: string }) {
     setVersionPage(0);
     setActive(exam);
     try {
-      const pending = preload.current;
-      preload.current = null;
-      const first = await (pending?.key === versionKey(exam) &&
-      Date.now() - pending.time < 5000
+      const pending = preloadRef.current;
+      preloadRef.current = null;
+      const first = await (pending?.key === versionKey(exam)
         ? pending.result
         : fetchVersions(exam.id, 0));
       const existing = first.list;
@@ -380,16 +378,14 @@ export function ExamEditor({ target }: { target?: string }) {
   }
   function preloadVersions(exam: Exam) {
     const key = versionKey(exam);
-    if (
-      preload.current?.key === key &&
-      Date.now() - preload.current.time < 5000
-    )
-      return;
+    if (preloadRef.current?.key === key) return;
     const result = fetchVersions(exam.id, 0);
-    preload.current = { key, time: Date.now(), result };
-    void result.catch(() => {
-      if (preload.current?.result === result) preload.current = null;
-    });
+    preloadRef.current = { key, result };
+    const expire = () => {
+      if (preloadRef.current?.result === result) preloadRef.current = null;
+    };
+    window.setTimeout(expire, 5000);
+    void result.catch(expire);
   }
   async function fetchVersions(examId: string, nextPage: number) {
     const { data, error, count } = await browserClient()
