@@ -1,5 +1,4 @@
 "use client";
-import { useTabState } from "./use-tab-state";
 import { useEffect, useRef, useState } from "react";
 import { Camera, Upload, ScanLine } from "lucide-react";
 import { Heading, useRows, requireUser, errorText } from "./common";
@@ -44,7 +43,7 @@ export function Scanner() {
     [cameras, setCameras] = useState<MediaDeviceInfo[]>([]),
     [camera, setCamera] = useState(""),
     [streaming, setStreaming] = useState(false),
-    [ocr, setOcr] = useTabState("scanner-ocr", false);
+    [ocr, setOcr] = useState(false);
   const student = confirmedStudent?.id ?? "";
   const nativeCamera = useRef<HTMLInputElement>(null),
     video = useRef<HTMLVideoElement>(null),
@@ -374,7 +373,10 @@ export function Scanner() {
         if (result.page !== identity.pageNumber)
           throw Error("La página reconocida no coincide con el QR.");
         let transcript = "";
-        if (result.writtenWarning) result.warning = result.writtenWarning;
+        // A whole-page failure has no usable measurements. Keep the image in
+        // the queue so the teacher can retry before recording a result.
+        if (result.warning) throw Error(result.warning);
+        if (result.writtenWarning) throw Error(result.writtenWarning);
         if (result.written?.length) {
           try {
             const { recognizeHandwriting } =
@@ -387,12 +389,7 @@ export function Scanner() {
               answers,
             });
           } catch (error) {
-            result.warning = [
-              result.warning,
-              `Texto pendiente: ${errorText(error)}`,
-            ]
-              .filter(Boolean)
-              .join(" · ");
+            throw Error(`Transcripción pendiente: ${errorText(error)} Puedes reintentar con la misma hoja o desactivar la transcripción para corregirla manualmente.`);
           }
         }
 
