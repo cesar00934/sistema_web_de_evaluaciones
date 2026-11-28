@@ -604,13 +604,14 @@ export async function renderInstitutionalQuestions(
       );
       if (!answers) {
         for (let row = 0; row < 3; row++) {
+          const left = row === 0 ? 65 : 8;
           if (row > 0) y += 17;
           ops.push({
             kind: "line",
-            x: x + 65,
+            x: x + left,
             top: y - 3,
             height: 1,
-            width: cellWidth - 80,
+            width: cellWidth - 15 - left,
           });
         }
       }
