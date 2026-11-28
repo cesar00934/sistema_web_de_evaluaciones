@@ -7,6 +7,7 @@ import {
 } from "pdf-lib";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { pdfFontBytes } from "./pdf-fonts";
 import {
   geometry as G,
   type Exam,
@@ -135,7 +136,7 @@ export async function renderInstitutionalQuestions(
     cellWidth = (innerWidth - (columns - 1) * 10) / columns;
   const [cambriaBytes, italicBytes, robotoBytes] = await Promise.all(
     ["CAMBRIAB.TTF", "CAMBRIAI.TTF", "Roboto-Regular.ttf"].map((name) =>
-      readFile(path.join(process.cwd(), "public/fonts", name)),
+      pdfFontBytes(name),
     ),
   );
   const bold = await pdf.embedFont(cambriaBytes, { subset: true }),
@@ -173,9 +174,24 @@ export async function renderInstitutionalQuestions(
   const [first, following, central, watermark] = await Promise.all([
     image(decoration.headerFirst || decoration.logoLeft),
     image(decoration.headerFollowing || decoration.logoRight),
-    image(decoration.centralImage),
+    decoration.centralImage === "builtin:fc.png"
+      ? null
+      : image(decoration.centralImage),
     image(decoration.watermark),
   ]);
+  // The bundled print asset contains the original PNG and its alpha mask,
+  // already compressed as PDF objects so a cold function can copy them directly.
+  const bundledCrest =
+    decoration.centralImage === "builtin:fc.png"
+      ? (
+          await pdf.embedPdf(
+            await readFile(
+              path.join(process.cwd(), "public/institutional/fc-print.pdf"),
+            ),
+            [0],
+          )
+        )[0]
+      : null;
   const text = (
     page: PDFPage,
     value: string,
@@ -226,7 +242,15 @@ export async function renderInstitutionalQuestions(
     });
   }
   function backgrounds(page: PDFPage) {
-    if (central) {
+    if (bundledCrest) {
+      page.drawPage(bundledCrest, {
+        x: (G.width - 400) / 2,
+        y: G.height - 675,
+        width: 400,
+        height: 400,
+        opacity: 0.13,
+      });
+    } else if (central) {
       const width = 400,
         height = (central.height / central.width) * width;
       page.drawImage(central, {
@@ -697,10 +721,13 @@ export async function renderInstitutionalQuestions(
       }
       const heading = subtitleRow(subtitle, cellWidth - 16);
       measured.push({
-        ops: [...heading.ops, ...question.ops.map((op) => ({
-          ...op,
-          top: op.top + heading.height,
-        }))],
+        ops: [
+          ...heading.ops,
+          ...question.ops.map((op) => ({
+            ...op,
+            top: op.top + heading.height,
+          })),
+        ],
         height: heading.height + question.height,
       });
     }
@@ -732,7 +759,10 @@ export async function renderInstitutionalQuestions(
     if (plan.leftCount < plan.count) {
       cursor = columnTop;
       for (const question of remaining.slice(plan.leftCount, plan.count)) {
-        const ops = question.ops.map((op) => ({ ...op, x: op.x + cellWidth + 10 }));
+        const ops = question.ops.map((op) => ({
+          ...op,
+          x: op.x + cellWidth + 10,
+        }));
         await writeRow(ops, question.height + 10);
       }
     }
@@ -825,7 +855,10 @@ export function planQuestionPage(
       return { count, leftCount: Math.ceil(count / 2) };
     if (totals[count] > 2 * available) continue;
     for (let split = count - 1; split > 0; split--) {
-      if (totals[split] <= available && totals[count] - totals[split] <= available)
+      if (
+        totals[split] <= available &&
+        totals[count] - totals[split] <= available
+      )
         return { count, leftCount: split };
     }
   }

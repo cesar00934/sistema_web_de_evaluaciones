@@ -3,7 +3,10 @@ import { authenticated } from "@/lib/supabase/server";
 import { generatePdf, type PdfMode } from "@/lib/pdf";
 import { pdfAssetLoader } from "@/lib/pdf-assets";
 import { pdfResponse } from "@/lib/pdf-response";
-import type { Exam } from "@/lib/domain";
+import { createHash } from "node:crypto";
+import { cachedPdf } from "@/lib/pdf-cache";
+import { builtInAssets } from "@/lib/editor-defaults";
+import type { Exam, Question } from "@/lib/domain";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 export async function GET(
@@ -11,6 +14,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    const start = performance.now();
     const { db, user } = await authenticated(),
       { id } = await params,
       owner = request.nextUrl.searchParams.get("owner") || user.id,
@@ -70,21 +74,55 @@ export async function GET(
       ...exam.settings,
       institutional: exam.settings.institutional ?? settings?.preferences ?? {},
     };
-    const bytes = await generatePdf(
-      exam,
-      v,
-      String(
-        exam.settings.institution ?? settings?.institution ?? "COLEGIO CRAMER",
-      ),
-      mode,
-      pdfAssetLoader(db),
+    const institution = String(
+      exam.settings.institution ?? settings?.institution ?? "COLEGIO CRAMER",
     );
-    return pdfResponse(
+    const render = () =>
+      generatePdf(exam, v, institution, mode, pdfAssetLoader(db));
+    const decoration = exam.settings.institutional as Record<string, unknown>;
+    const assets = [
+      decoration.headerFirst || decoration.logoLeft,
+      decoration.headerFollowing || decoration.logoRight,
+      decoration.centralImage,
+      decoration.watermark,
+      ...v.questions.map((question: Question) => question.imagePath),
+    ];
+    // Private images must be read with the current user's storage permissions.
+    const reusable =
+      mode === "answers" ||
+      assets.every(
+        (asset) => !asset || builtInAssets.some((b) => b.id === asset),
+      );
+    const renderStart = performance.now();
+    const bytes = reusable
+      ? await cachedPdf(
+          createHash("sha256")
+            .update(
+              JSON.stringify([
+                user.id,
+                owner,
+                mode,
+                institution,
+                exam,
+                v.id,
+                v.questions,
+              ]),
+            )
+            .digest("hex"),
+          render,
+        )
+      : await render();
+    const response = pdfResponse(
       bytes,
       mode === "sheet"
         ? "evaluacion-cramer-con-omr.pdf"
         : "evaluacion-cramer.pdf",
     );
+    response.headers.set(
+      "Server-Timing",
+      `access_and_data;dur=${Math.round(renderStart - start)}, pdf;dur=${Math.round(performance.now() - renderStart)}`,
+    );
+    return response;
   } catch (e) {
     return NextResponse.json(
       {

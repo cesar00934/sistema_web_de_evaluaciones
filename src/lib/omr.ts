@@ -76,6 +76,8 @@ function markers(image: Raster, g: Uint8Array): Point[] {
       seen = new Uint8Array(rw * rh);
     for (let y = top; y < top + rh; y++)
       for (let x = left; x < left + rw; x++) {
+        // A white pixel cannot pass the darkest possible threshold (255 * 0.88).
+        if (g[y * w + x] >= 225) continue;
         const l = Math.max(0, x - radius),
           r = Math.min(w, x + radius + 1),
           t = Math.max(0, y - radius),
@@ -191,21 +193,41 @@ export function processOmr(
   );
   const data = keepNormalized ? new Uint8ClampedArray(w * h * 4) : null,
     lum = new Uint8Array(w * h);
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      const p = map(x / (w - 1), y / (h - 1)),
-        sx = Math.min(image.width - 1, Math.max(0, Math.round(p.x))),
-        sy = Math.min(image.height - 1, Math.max(0, Math.round(p.y))),
-        src = sy * image.width + sx,
-        dst = y * w + x;
-      lum[dst] = g[src];
-      if (data) {
-        data[dst * 4] = image.data[src * 4];
-        data[dst * 4 + 1] = image.data[src * 4 + 1];
-        data[dst * 4 + 2] = image.data[src * 4 + 2];
-        data[dst * 4 + 3] = image.data[src * 4 + 3];
+  // Only the bubble columns are sampled unless handwriting needs a full raster.
+  const margin = Math.ceil((18 / G.width) * w);
+  const top = data
+    ? 0
+    : Math.max(0, Math.floor((G.firstY / G.height) * h) - margin);
+  const bottom = data
+    ? h
+    : Math.min(
+        h,
+        Math.ceil(((G.firstY + 23 * G.row) / G.height) * h) + margin + 1,
+      );
+  const bands = data
+    ? [[0, w]]
+    : Array.from({ length: 8 }, (_, option) => {
+        const center = Math.round(
+          ((G.firstX + option * G.option) / G.width) * w,
+        );
+        return [Math.max(0, center - margin), Math.min(w, center + margin + 1)];
+      });
+  for (const [left, right] of bands)
+    for (let y = top; y < bottom; y++)
+      for (let x = left; x < right; x++) {
+        const p = map(x / (w - 1), y / (h - 1)),
+          sx = Math.min(image.width - 1, Math.max(0, Math.round(p.x))),
+          sy = Math.min(image.height - 1, Math.max(0, Math.round(p.y))),
+          src = sy * image.width + sx,
+          dst = y * w + x;
+        lum[dst] = g[src];
+        if (data) {
+          data[dst * 4] = image.data[src * 4];
+          data[dst * 4 + 1] = image.data[src * 4 + 1];
+          data[dst * 4 + 2] = image.data[src * 4 + 2];
+          data[dst * 4 + 3] = image.data[src * 4 + 3];
+        }
       }
-    }
   const at = (x: number, y: number) =>
     lum[Math.max(0, Math.min(h - 1, y)) * w + Math.max(0, Math.min(w - 1, x))];
   function sample(row: number, option: number, dx = 0, dy = 0) {

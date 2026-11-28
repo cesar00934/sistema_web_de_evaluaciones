@@ -6,6 +6,7 @@ import { PDFDocument, PDFPage } from "pdf-lib";
 import sharp from "sharp";
 import { generatePdf } from "../src/lib/pdf";
 import { optimizePdfImage } from "../src/lib/pdf-image";
+import { cachedPdf } from "../src/lib/pdf-cache";
 import { pdfResponse } from "../src/lib/pdf-response";
 import {
   institutionalDefaults,
@@ -17,6 +18,19 @@ import {
   type Exam,
   type Version,
 } from "../src/lib/domain";
+test("Concurrent PDF requests share one render and failed renders can be retried", async () => {
+  let calls = 0;
+  const render = async () => Uint8Array.of(++calls);
+  const [first, second] = await Promise.all([
+    cachedPdf("same", render), cachedPdf("same", render),
+  ]);
+  assert.equal(first, second);
+  assert.equal(await cachedPdf("same", render), first);
+  assert.equal(calls, 1);
+  await assert.rejects(cachedPdf("retry", async () => { throw Error("failed"); }));
+  assert.deepEqual(await cachedPdf("retry", render), Uint8Array.of(2));
+});
+
 test("PDF downloads stream every byte beyond Vercel's buffered response limit", async () => {
   const pdf = await PDFDocument.create();
   pdf.addPage();

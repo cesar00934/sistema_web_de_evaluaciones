@@ -1,15 +1,20 @@
-import { PDFDocument, rgb, type PDFFont, type PDFPage } from "pdf-lib";
+import {
+  PDFDocument,
+  drawImage,
+  degrees,
+  rgb,
+  type PDFFont,
+  type PDFPage,
+} from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
 import QRCode from "qrcode";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
+import { pdfFontBytes } from "./pdf-fonts";
 import { sheetLayout, geometry as G, type Exam, type Version } from "./domain";
 import {
   renderInstitutionalQuestions,
   drawInstitutionalFooters,
 } from "./institutional-pdf";
-export type PdfMode =
-  "original" | "sheet" | "answers" | "keys";
+export type PdfMode = "original" | "sheet" | "answers" | "keys";
 const black = rgb(0, 0, 0);
 function lines(text: string, font: PDFFont, size: number, width: number) {
   const result: string[] = [];
@@ -52,8 +57,8 @@ export async function generatePdf(
   const pdf = await PDFDocument.create();
   pdf.registerFontkit(fontkit);
   const [regularBytes, boldBytes] = await Promise.all([
-    readFile(path.join(process.cwd(), "public/fonts/Roboto-Regular.ttf")),
-    readFile(path.join(process.cwd(), "public/fonts/Roboto-Bold.ttf")),
+    pdfFontBytes("Roboto-Regular.ttf"),
+    pdfFontBytes("Roboto-Bold.ttf"),
   ]);
   const regular = await pdf.embedFont(regularBytes, { subset: true }),
     bold = await pdf.embedFont(boldBytes, { subset: true });
@@ -91,24 +96,45 @@ export async function generatePdf(
       characters.pop();
     return `${characters.join("").trimEnd()}…`;
   }
-  async function qr(
-    page: PDFPage,
-    pageNumber: number,
-    x = 447,
-    top = 75,
-    size = 84,
-  ) {
-    const png = await QRCode.toBuffer(
+  function qr(page: PDFPage, pageNumber: number, x = 447, top = 75, size = 84) {
+    const { modules } = QRCode.create(
       `CE1|${exam.id}|${version.id}|${pageNumber}`,
-      { errorCorrectionLevel: "M", margin: 2, width: 300 },
+      { errorCorrectionLevel: "M" },
     );
-    const img = await pdf.embedPng(png);
-    page.drawImage(img, {
-      x,
-      y: G.height - top - size,
-      width: size,
-      height: size,
+    // Embed the native monochrome matrix, including its two-module quiet zone.
+    const width = modules.size + 4;
+    const stride = Math.ceil(width / 8);
+    const pixels = new Uint8Array(stride * width).fill(255);
+    for (let row = 0; row < modules.size; row++) {
+      for (let col = 0; col < modules.size; col++) {
+        if (modules.get(row, col)) {
+          const x = col + 2;
+          pixels[(row + 2) * stride + (x >> 3)] &= ~(128 >> (x & 7));
+        }
+      }
+    }
+    const stream = pdf.context.flateStream(pixels, {
+      Type: "XObject",
+      Subtype: "Image",
+      Width: width,
+      Height: width,
+      ColorSpace: "DeviceGray",
+      BitsPerComponent: 1,
+      Interpolate: false,
     });
+    const ref = pdf.context.register(stream);
+    const name = page.node.newXObject("QR", ref);
+    page.pushOperators(
+      ...drawImage(name, {
+        x,
+        y: G.height - top - size,
+        width: size,
+        height: size,
+        rotate: degrees(0),
+        xSkew: degrees(0),
+        ySkew: degrees(0),
+      }),
+    );
   }
   if (logos?.left || logos?.right)
     exam = {
@@ -176,7 +202,7 @@ export async function generatePdf(
         thickness: 0.6,
         color: black,
       });
-      await qr(page, layout.pageNumber, 447, 83, 84);
+      qr(page, layout.pageNumber, 447, 83, 84);
       layout.items.forEach((item, row) => {
         const top = G.firstY + row * G.row;
         text(page, `${item.label}.`, 70, top - 7, 10, bold);
@@ -219,7 +245,12 @@ export async function generatePdf(
             color: rgb(0.6, 0.6, 0.6),
           });
       });
-      centerText(page, `Página ${layout.pageNumber} de ${layouts.length}`, 822, 9);
+      centerText(
+        page,
+        `Página ${layout.pageNumber} de ${layouts.length}`,
+        822,
+        9,
+      );
     }
   }
   pdf.setTitle(`${institution} - ${exam.title}`);

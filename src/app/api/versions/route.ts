@@ -12,14 +12,36 @@ export async function POST(request: NextRequest) {
       request.headers.get("origin") !== request.nextUrl.origin
     )
       throw Error("Origen no autorizado");
+    const start = performance.now();
     const { db, user } = await authenticated();
+    const authenticatedAt = performance.now();
     const input = z
       .object({
         examId: z.string().min(1),
         automatic: z.boolean().default(false),
+        revision: z.number().int().nonnegative().optional(),
       })
       .parse(await request.json());
-    const { data: exam, error } = await db
+    const columns = "id,exam_id,label,page_count,automatic_revision";
+    const activeVersions = () =>
+      db
+        .from("versions")
+        .select(columns)
+        .eq("owner_id", user.id)
+        .eq("exam_id", input.examId)
+        .is("archived_at", null);
+    function findVersion(revision: number) {
+      const previousId = createHash("sha256")
+        .update(JSON.stringify([user.id, input.examId, revision]))
+        .digest("hex")
+        .slice(0, 32);
+      return activeVersions()
+        .or(`automatic_revision.eq.${revision},id.eq.${previousId}`)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+    }
+    const examQuery = db
       .from("exams")
       .select(
         "owner_id,id,title,area,level,grade,section,bimester,unit,teacher_id,question_ids,scale_maximum,settings,revision",
@@ -28,26 +50,35 @@ export async function POST(request: NextRequest) {
       .eq("id", input.examId)
       .is("archived_at", null)
       .single();
+    const [{ data: exam, error }, candidate] = await Promise.all([
+      examQuery,
+      input.automatic && input.revision !== undefined
+        ? findVersion(input.revision)
+        : null,
+    ]);
     if (error) throw error;
-    const activeVersions = () =>
-      db
-        .from("versions")
-        .select("id")
-        .eq("owner_id", user.id)
-        .eq("exam_id", exam.id)
-        .is("archived_at", null);
+    const revision = exam.revision;
+    function respond(version: { id: string }, created: boolean) {
+      return NextResponse.json(
+        {
+          id: version.id,
+          created,
+          version: { ...version, exams: { revision } },
+        },
+        {
+          headers: {
+            "Server-Timing": `auth;dur=${Math.round(authenticatedAt - start)}, version;dur=${Math.round(performance.now() - authenticatedAt)}`,
+          },
+        },
+      );
+    }
     if (input.automatic) {
-      const previousId = createHash("sha256")
-        .update(JSON.stringify([user.id, exam.id, exam.revision]))
-        .digest("hex")
-        .slice(0, 32);
-      const { data: existing, error: lookupError } = await activeVersions()
-        .or(`automatic_revision.eq.${exam.revision},id.eq.${previousId}`)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      const { data: existing, error: lookupError } =
+        candidate && input.revision === revision
+          ? candidate
+          : await findVersion(revision);
       if (lookupError) throw lookupError;
-      if (existing) return NextResponse.json(existing);
+      if (existing) return respond(existing, false);
     }
     if (exam.question_ids.length > 250 || !exam.question_ids.length)
       throw Error("Selecciona entre 1 y 250 preguntas");
@@ -134,17 +165,17 @@ export async function POST(request: NextRequest) {
           settings: snapshotSettings,
         },
       })
-      .select("id")
+      .select(columns)
       .single();
     if (ve?.code === "23505" && input.automatic) {
       const { data: existing, error: lookupError } = await activeVersions()
         .eq("automatic_revision", exam.revision)
         .single();
       if (lookupError) throw lookupError;
-      return NextResponse.json(existing);
+      return respond(existing, false);
     }
     if (ve) throw ve;
-    return NextResponse.json(data);
+    return respond(data!, true);
   } catch (error) {
     return NextResponse.json(
       {

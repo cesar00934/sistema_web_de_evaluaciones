@@ -66,6 +66,11 @@ export function ExamEditor({ target }: { target?: string }) {
   const defaults = useRef<Record<string, unknown>>(defaultExamSettings());
   const archiveDialogRef = useRef<HTMLDialogElement>(null);
   const versionDialogRef = useRef<HTMLDialogElement>(null);
+  const preload = useRef<{
+    key: string;
+    time: number;
+    result: ReturnType<typeof fetchVersions>;
+  } | null>(null);
   const documentPanelRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (active) documentPanelRef.current?.scrollIntoView({ block: "start" });
@@ -337,14 +342,31 @@ export function ExamEditor({ target }: { target?: string }) {
     setVersionPage(0);
     setActive(exam);
     try {
-      const existing = await loadVersions(exam.id, 0);
+      const pending = preload.current;
+      preload.current = null;
+      const first = await (pending?.key === versionKey(exam) &&
+      Date.now() - pending.time < 5000
+        ? pending.result
+        : fetchVersions(exam.id, 0));
+      const existing = first.list;
+      setVersions(existing);
+      setVersionCount(first.count);
       if (
         !existing.some(
           (version) => version.automatic_revision === version.exams?.revision,
         )
       ) {
-        await requestVersion({ examId: exam.id, automatic: true });
-        await loadVersions(exam.id, 0);
+        const result = await requestVersion({
+          examId: exam.id,
+          automatic: true,
+          revision: exam.revision,
+        });
+        if (result.created) {
+          setVersions([result.version, ...existing].slice(0, pageSize));
+          setVersionCount(first.count + 1);
+        } else if (!existing.some((v) => v.id === result.version.id)) {
+          await loadVersions(exam.id, 0);
+        }
       }
     } catch (error) {
       setMessage(errorText(error));
@@ -353,7 +375,23 @@ export function ExamEditor({ target }: { target?: string }) {
       setBusy(false);
     }
   }
-  async function loadVersions(examId: string, nextPage: number) {
+  function versionKey(exam: Exam) {
+    return JSON.stringify([ownerId, exam.id, exam.revision]);
+  }
+  function preloadVersions(exam: Exam) {
+    const key = versionKey(exam);
+    if (
+      preload.current?.key === key &&
+      Date.now() - preload.current.time < 5000
+    )
+      return;
+    const result = fetchVersions(exam.id, 0);
+    preload.current = { key, time: Date.now(), result };
+    void result.catch(() => {
+      if (preload.current?.result === result) preload.current = null;
+    });
+  }
+  async function fetchVersions(examId: string, nextPage: number) {
     const { data, error, count } = await browserClient()
       .from("versions")
       .select(
@@ -369,10 +407,13 @@ export function ExamEditor({ target }: { target?: string }) {
       .range(nextPage * pageSize, (nextPage + 1) * pageSize - 1);
     if (error) throw error;
     const list = data as unknown as VersionListEntry[];
+    return { list, count: count ?? 0 };
+  }
+  async function loadVersions(examId: string, nextPage: number) {
+    const { list, count } = await fetchVersions(examId, nextPage);
     setVersions(list);
     setVersionPage(nextPage);
-    setVersionCount(count ?? 0);
-    return list;
+    setVersionCount(count);
   }
   async function changeVersionPage(nextPage: number) {
     if (!active || busy) return;
@@ -388,6 +429,7 @@ export function ExamEditor({ target }: { target?: string }) {
   async function requestVersion(input: {
     examId: string;
     automatic?: boolean;
+    revision?: number;
   }) {
     const response = await fetch("/api/versions", {
       method: "POST",
@@ -395,6 +437,10 @@ export function ExamEditor({ target }: { target?: string }) {
       body: JSON.stringify(input),
     });
     if (!response.ok) throw Error((await response.json()).error);
+    return (await response.json()) as {
+      version: VersionListEntry;
+      created: boolean;
+    };
   }
   async function archiveExam() {
     const exam = examToArchive;
@@ -1235,6 +1281,8 @@ export function ExamEditor({ target }: { target?: string }) {
                             type="button"
                             className="secondary"
                             disabled={busy}
+                            onPointerEnter={() => preloadVersions(r)}
+                            onFocus={() => preloadVersions(r)}
                             onClick={() => showDocuments(r)}
                           >
                             Ver PDF
