@@ -5,8 +5,19 @@ type ScanContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 export function locateSheet(context: ScanContext) {
   const { width, height } = context.canvas;
-  function decode(x: number, y: number, w: number, h: number) {
-    const raster = context.getImageData(x, y, w, h);
+  function decode(x: number, y: number, w: number, h: number, scale = 1) {
+    let raster: ImageData;
+    if (scale === 1) {
+      raster = context.getImageData(x, y, w, h);
+    } else {
+      const enlarged = new OffscreenCanvas(w * scale, h * scale);
+      const ctx = enlarged.getContext("2d", { willReadFrequently: true })!;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(context.canvas, x, y, w, h, 0, 0, enlarged.width, enlarged.height);
+      w = enlarged.width;
+      h = enlarged.height;
+      raster = ctx.getImageData(0, 0, w, h);
+    }
     const qr = jsQR(raster.data, w, h, { inversionAttempts: "attemptBoth" });
     const identity = qr && parseIdentity(qr.data);
     if (!qr || !identity) return null;
@@ -28,10 +39,19 @@ export function locateSheet(context: ScanContext) {
   }
   // The printed QR is in the upper right. Keep full-page recovery for offset or inverted photos.
   const left = Math.floor(width * 0.52);
-  return (
-    decode(left, 0, width - left, Math.ceil(height * 0.38)) ??
-    decode(0, 0, width, height)
-  );
+  const cropWidth = width - left;
+  const cropHeight = Math.ceil(height * 0.38);
+  const first = decode(left, 0, cropWidth, cropHeight);
+  if (first) return first;
+  if (cropWidth <= 600) {
+    for (const scale of [4, 3, 2]) {
+      if (cropWidth * cropHeight * scale * scale > 1_500_000) continue;
+      const recovered = decode(left, 0, cropWidth, cropHeight, scale)
+        ?? decode(0, height - cropHeight, cropWidth, cropHeight, scale);
+      if (recovered) return recovered;
+    }
+  }
+  return decode(0, 0, width, height);
 }
 /** Reads identity only: never recognizes answers, uploads files or saves grades. */
 export function identifySheet(image: HTMLImageElement) {

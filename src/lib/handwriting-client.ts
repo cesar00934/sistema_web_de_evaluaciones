@@ -22,7 +22,7 @@ async function transcribeBatch(lines: Blob[]) {
       body,
       signal: AbortSignal.timeout(115_000),
     });
-    if (response.status === 429 && attempt < 3) {
+    if ((response.status === 429 && attempt < 3) || (response.status === 503 && attempt === 0)) {
       await new Promise((resolve) =>
         setTimeout(resolve, 4000 * (attempt + 1) + Math.random() * 1000),
       );

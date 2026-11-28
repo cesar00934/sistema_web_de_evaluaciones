@@ -243,5 +243,5 @@ test("Real OMR reads marked pixels; missing markers refuse invented answers", ()
     ...image,
     data: new Uint8ClampedArray(image.data.length).fill(255),
   };
-  assert.throws(() => processOmr(white, page), /marcadores/);
+  assert.throws(() => processOmr(white, page), /esquina superior izquierda/);
 });

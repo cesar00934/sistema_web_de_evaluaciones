@@ -63,10 +63,10 @@ function markers(image: Raster, g: Uint8Array): Point[] {
   const markerX = G.marker / G.width;
   const markerY = G.marker / G.height;
   const regions = [
-      [0, 0, 0.28, 0.32, markerX, markerY],
-      [0.72, 0, 1, 0.32, 1 - markerX, markerY],
-      [0.72, 0.65, 1, 1, 1 - markerX, 1 - markerY],
-      [0, 0.65, 0.28, 1, markerX, 1 - markerY],
+      [0, 0, 0.38, 0.39, markerX, markerY],
+      [0.62, 0, 1, 0.39, 1 - markerX, markerY],
+      [0.62, 0.61, 1, 1, 1 - markerX, 1 - markerY],
+      [0, 0.61, 0.38, 1, markerX, 1 - markerY],
     ],
     points: Point[] = [];
   for (let ri = 0; ri < 4; ri++) {
@@ -162,8 +162,10 @@ function markers(image: Raster, g: Uint8Array): Point[] {
           best = { x: cx * w, y: cy * h };
         }
       }
-    if (!best)
-      throw Error("Faltan los cuatro marcadores. Se requiere revisión manual.");
+    if (!best) {
+      const corner = ["superior izquierda", "superior derecha", "inferior derecha", "inferior izquierda"][ri];
+      throw Error(`No se distingue el marcador de la esquina ${corner}. Encuadra la hoja completa y evita sombras sobre esa esquina.`);
+    }
     points.push(best);
   }
   for (let i = 0; i < 4; i++) {
