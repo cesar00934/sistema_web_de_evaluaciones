@@ -8,14 +8,13 @@ const ctx = self as unknown as {
 };
 ctx.onmessage = async (e) => {
   try {
-    const { file, pages, examId, versionId, pageNumber, readWritten } =
+    const { file, pages, examId, versionId, pageNumber } =
       e.data as {
         file: File;
         pages: SheetPage[];
         examId: string;
         versionId: string;
         pageNumber: number;
-        readWritten: boolean;
       };
     const hash = Array.from(
       new Uint8Array(
@@ -76,7 +75,7 @@ ctx.onmessage = async (e) => {
     let written: Awaited<ReturnType<typeof cropWrittenAnswers>> = [];
     let writtenWarning: string | undefined;
     try {
-      const needsWritten = readWritten && page.written.length > 0;
+      const needsWritten = page.written.length > 0;
       const result = processOmr(raster, page, needsWritten);
       answers = result.answers;
       if (needsWritten && result.normalized) {

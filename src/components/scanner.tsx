@@ -42,8 +42,7 @@ export function Scanner() {
     [message, setMessage] = useState(""),
     [cameras, setCameras] = useState<MediaDeviceInfo[]>([]),
     [camera, setCamera] = useState(""),
-    [streaming, setStreaming] = useState(false),
-    [ocr, setOcr] = useState(false);
+    [streaming, setStreaming] = useState(false);
   const student = confirmedStudent?.id ?? "";
   const nativeCamera = useRef<HTMLInputElement>(null),
     video = useRef<HTMLVideoElement>(null),
@@ -367,7 +366,6 @@ export function Scanner() {
           file,
           assignedVersion,
           identity.pageNumber,
-          ocr,
         );
         if (!result.ok) throw Error(result.error);
         if (result.page !== identity.pageNumber)
@@ -389,7 +387,7 @@ export function Scanner() {
               answers,
             });
           } catch (error) {
-            throw Error(`Transcripción pendiente: ${errorText(error)} Puedes reintentar con la misma hoja o desactivar la transcripción para corregirla manualmente.`);
+            throw Error(`Transcripción pendiente: ${errorText(error)} Puedes reintentar con la misma hoja.`);
           }
         }
 
@@ -658,15 +656,6 @@ export function Scanner() {
                 </p>
               )}
             </div>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={ocr}
-                disabled={busy}
-                onChange={(e) => setOcr(e.target.checked)}
-              />
-              Transcribir respuestas manuscritas
-            </label>
           </section>
           <section className="card scan-submit">
             <h2>3. Escanear y guardar</h2>
