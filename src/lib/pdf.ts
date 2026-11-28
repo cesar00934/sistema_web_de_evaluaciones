@@ -191,6 +191,7 @@ export async function generatePdf(
       fields.forEach((field, index) =>
         text(page, fitLine(field, regular, 10, 360), 65, 89 + index * 18),
       );
+      const qrLeft = 447;
       const studentLabel = "Alumno:";
       text(page, studentLabel, 65, 168, 10, bold);
       page.drawLine({
@@ -198,11 +199,11 @@ export async function generatePdf(
           x: 65 + bold.widthOfTextAtSize(studentLabel, 10) + 7,
           y: G.height - 180,
         },
-        end: { x: G.width - 65, y: G.height - 180 },
+        end: { x: qrLeft - 12, y: G.height - 180 },
         thickness: 0.6,
         color: black,
       });
-      qr(page, layout.pageNumber, 447, 83, 84);
+      qr(page, layout.pageNumber, qrLeft, 83, 84);
       layout.items.forEach((item, row) => {
         const top = G.firstY + row * G.row;
         text(page, `${item.label}.`, 70, top - 7, 10, bold);
