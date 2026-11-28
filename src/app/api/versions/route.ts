@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { authenticated } from "@/lib/supabase/server";
+import { authenticated, serverClient } from "@/lib/supabase/server";
 import { sheetLayout, questionScore, type Question } from "@/lib/domain";
 import { z } from "zod";
 import { questionsForEvaluation } from "@/lib/evaluation";
@@ -13,26 +13,29 @@ export async function POST(request: NextRequest) {
     )
       throw Error("Origen no autorizado");
     const start = performance.now();
-    const { db, user } = await authenticated();
-    const authenticatedAt = performance.now();
     const input = z
       .object({
+        ownerId: z.string().uuid().optional(),
         examId: z.string().min(1),
         automatic: z.boolean().default(false),
         revision: z.number().int().nonnegative().optional(),
       })
       .parse(await request.json());
+    const db = await serverClient();
+    const access = authenticated(db);
+    // The hint only scopes RLS-protected reads. Verify ownership before using any result.
+    const owner = input.ownerId ?? (await access).user.id;
     const columns = "id,exam_id,label,page_count,automatic_revision";
     const activeVersions = () =>
       db
         .from("versions")
         .select(columns)
-        .eq("owner_id", user.id)
+        .eq("owner_id", owner)
         .eq("exam_id", input.examId)
         .is("archived_at", null);
     function findVersion(revision: number) {
       const previousId = createHash("sha256")
-        .update(JSON.stringify([user.id, input.examId, revision]))
+        .update(JSON.stringify([owner, input.examId, revision]))
         .digest("hex")
         .slice(0, 32);
       return activeVersions()
@@ -46,16 +49,19 @@ export async function POST(request: NextRequest) {
       .select(
         "owner_id,id,title,area,level,grade,section,bimester,unit,teacher_id,question_ids,scale_maximum,settings,revision",
       )
-      .eq("owner_id", user.id)
+      .eq("owner_id", owner)
       .eq("id", input.examId)
       .is("archived_at", null)
       .single();
-    const [{ data: exam, error }, candidate] = await Promise.all([
+    const [{ user }, { data: exam, error }, candidate] = await Promise.all([
+      access,
       examQuery,
       input.automatic && input.revision !== undefined
         ? findVersion(input.revision)
         : null,
     ]);
+    if (user.id !== owner) throw Error("Acceso no autorizado");
+    const loadedAt = performance.now();
     if (error) throw error;
     const revision = exam.revision;
     function respond(version: { id: string }, created: boolean) {
@@ -67,7 +73,7 @@ export async function POST(request: NextRequest) {
         },
         {
           headers: {
-            "Server-Timing": `auth;dur=${Math.round(authenticatedAt - start)}, version;dur=${Math.round(performance.now() - authenticatedAt)}`,
+            "Server-Timing": `access_and_read;dur=${Math.round(loadedAt - start)}, version;dur=${Math.round(performance.now() - loadedAt)}`,
           },
         },
       );
@@ -96,14 +102,14 @@ export async function POST(request: NextRequest) {
         ? db
             .from("settings")
             .select("institution,preferences")
-            .eq("owner_id", user.id)
+            .eq("owner_id", owner)
             .maybeSingle()
         : null,
       !savedTeacher && exam.teacher_id
         ? db
             .from("teachers")
             .select("name")
-            .eq("owner_id", user.id)
+            .eq("owner_id", owner)
             .eq("id", exam.teacher_id)
             .maybeSingle()
         : null,
@@ -111,7 +117,7 @@ export async function POST(request: NextRequest) {
         ? db
             .from("questions")
             .select("id,payload")
-            .eq("owner_id", user.id)
+            .eq("owner_id", owner)
             .in("id", missingIds)
         : null,
     ]);

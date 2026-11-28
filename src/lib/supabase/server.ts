@@ -28,8 +28,8 @@ export async function serverClient() {
     },
   );
 }
-export async function authenticated() {
-  const db = await serverClient();
+export async function authenticated(client?: Awaited<ReturnType<typeof serverClient>>) {
+  const db = client ?? await serverClient();
   const [
     {
       data: { user },

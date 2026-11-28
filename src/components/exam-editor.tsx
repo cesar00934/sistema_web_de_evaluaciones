@@ -430,7 +430,7 @@ export function ExamEditor({ target }: { target?: string }) {
     const response = await fetch("/api/versions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
+      body: JSON.stringify({ ...input, ownerId }),
     });
     if (!response.ok) throw Error((await response.json()).error);
     return (await response.json()) as {
