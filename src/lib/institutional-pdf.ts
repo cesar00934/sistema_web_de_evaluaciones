@@ -595,21 +595,25 @@ export async function renderInstitutionalQuestions(
       }
     }
     if (q.type === "openResponse") {
-      y += 40;
+      y += answers ? 40 : 6;
       put(
         answers ? `Respuesta: ${q.referenceAnswer}` : "Respuesta:",
         9,
         bold,
         answers ? border : black,
       );
-      if (!answers)
-        ops.push({
-          kind: "line",
-          x: x + 65,
-          top: y - 3,
-          height: 1,
-          width: cellWidth - 80,
-        });
+      if (!answers) {
+        for (let row = 0; row < 3; row++) {
+          if (row > 0) y += 17;
+          ops.push({
+            kind: "line",
+            x: x + 65,
+            top: y - 3,
+            height: 1,
+            width: cellWidth - 80,
+          });
+        }
+      }
     }
     return { ops, height: y + 8 };
   }
