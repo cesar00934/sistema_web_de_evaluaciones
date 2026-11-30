@@ -362,22 +362,38 @@ export function Results({ mode, target }: { mode: string; target?: string }) {
     setBusy(true);
     const f = new FormData(e.currentTarget);
     try {
-      const { error } = await browserClient().rpc("review_answer", {
+      const score = Number(f.get("score"));
+      const rubric = {
+        text: String(f.get("rubric") ?? ""),
+        transcription: String(f.get("transcription") ?? ""),
+        selected: String(f.get("selected") ?? ""),
+      };
+      const { data: updated, error } = await browserClient().rpc("review_answer", {
         p_version: review.version.id,
         p_student: review.result.student_id,
         p_question: item.questionId,
-        p_score: Number(f.get("score")),
-        p_rubric: {
-          text: String(f.get("rubric") ?? ""),
-          transcription: String(f.get("transcription") ?? ""),
-          selected: String(f.get("selected") ?? ""),
-        },
+        p_score: score,
+        p_rubric: rubric,
       });
       if (error) throw error;
+      setReview((current) => {
+        if (!current || current.result.id !== updated.id || current.result.owner_id !== updated.owner_id) return current;
+        return {
+          ...current,
+          result: { ...current.result, ...updated },
+          manual: [
+            ...current.manual.filter((m) => m.question_id !== item.questionId),
+            { question_id: item.questionId, score, rubric },
+          ],
+          scans: current.scans.map((scan) => scan.status === "replaced" ? scan : {
+            ...scan,
+            status: updated.pending === 0 ? "processed" : "ambiguous",
+          }),
+        };
+      });
       setMessage("Corrección guardada.");
-      await open(review.result);
       setSummaryRevision((v) => v + 1);
-      await load();
+      void load();
       return true;
     } catch (e) {
       setMessage(errorText(e));
