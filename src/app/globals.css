@@ -2120,6 +2120,12 @@ textarea {
 .bi-alert{padding:.65rem .9rem;border-left:3px solid #ad6628;background:#fbf5ec}
 .bi-filters{margin-top:.75rem}.bi-filters summary,.bi-export summary{cursor:pointer;color:#176553;font-weight:600}
 .bi-filters[open] summary{margin-bottom:1rem}.bi-export summary{border:1px solid #ccdcd6;border-radius:.45rem;padding:.5rem .8rem}
+.record-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  white-space: nowrap;
+}
 .result-row-actions {
   display: flex;
   flex-wrap: nowrap;

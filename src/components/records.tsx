@@ -689,18 +689,20 @@ export function Records({ module }: { module: "alumnos" | "preguntas" }) {
                       </span>
                     </td>
                     <td>
-                      <button
-                        className="text-button"
-                        onClick={() => {
-                          setEditing(r);
-                          setType(r.payload?.type ?? "multipleChoice");
-                        }}
-                      >
-                        Editar
-                      </button>
-                      {table === "students" && (
-                        <button className="danger" disabled={busy} onClick={() => void removeStudent(r)}>Eliminar</button>
-                      )}
+                      <div className="record-row-actions">
+                        <button
+                          className={table === "students" ? "secondary" : "text-button"}
+                          onClick={() => {
+                            setEditing(r);
+                            setType(r.payload?.type ?? "multipleChoice");
+                          }}
+                        >
+                          Editar
+                        </button>
+                        {table === "students" && (
+                          <button className="danger" disabled={busy} onClick={() => void removeStudent(r)}>Eliminar</button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
