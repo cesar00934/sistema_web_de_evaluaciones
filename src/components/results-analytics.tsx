@@ -452,7 +452,9 @@ export function ResultsAnalytics({
                       ? "Rendimiento por tema"
                       : "Rendimiento por competencia"
                   }
-                  description="Puntos obtenidos sobre puntos posibles, de menor a mayor logro. La línea marca el umbral de referencia."
+                  description={kind === "competency"
+                    ? "Porcentaje de puntos obtenidos. Las preguntas sin competencia asignada se agrupan por separado."
+                    : "Puntos obtenidos sobre puntos posibles, de menor a mayor logro. La línea marca el umbral de referencia."}
                   rows={data.map(detail)}
                 >
                   <Bars data={data} horizontal threshold={threshold} />
@@ -461,16 +463,14 @@ export function ResultsAnalytics({
             })}
             <Panel
               title="Dificultades por grado y tema"
-              description="Logro ponderado por puntos. Cada celda requiere tres alumnos con resultados confirmados. El ámbar señala valores bajo el umbral."
+              description="Logro ponderado por puntos. Cada celda muestra el logro y la cantidad de alumnos con resultados confirmados. El ámbar señala valores bajo el umbral."
               rows={
-                heatClasses.length >= 2 && heatTopics.length >= 2
-                  ? s.heat.map((x) => [
+                s.heat.map((x) => [
                       x.class,
                       x.topic,
                       pct(x.value),
-                      x.n + " alumnos",
+                      x.n === 1 ? "1 alumno" : x.n + " alumnos",
                     ])
-                  : []
               }
             >
               <div className="bi-scroll">
@@ -498,7 +498,7 @@ export function ResultsAnalytics({
                               <td
                                 key={t}
                                 title={
-                                  e ? e.n + " alumnos" : "Muestra insuficiente"
+                                  e ? (e.n === 1 ? "1 alumno" : e.n + " alumnos") : "Sin resultados"
                                 }
                                 style={{
                                   background: e
@@ -508,7 +508,7 @@ export function ResultsAnalytics({
                                     : undefined,
                                 }}
                               >
-                                {e ? pct(e.value) : "—"}
+                                {e ? <>{pct(e.value)}<br /><small>{e.n === 1 ? "1 alumno" : e.n + " alumnos"}</small></> : "—"}
                               </td>
                             );
                           })}

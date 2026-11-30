@@ -1,6 +1,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 export const resultColumns =
   "owner_id,id,version_id,student_id,automatic_score,manual_score,maximum_score,grade,pending,updated_at,students!inner(first_names,last_names,level,grade,section),versions!inner(label,exam_id,scale_maximum,exams!inner(title,area,bimester))";
+export type ResultSort = "recent" | "oldest" | "grade" | "scan";
+const sortColumns = {
+  recent: "updated_at",
+  oldest: "updated_at",
+  grade: "grade",
+  scan: "last_scanned_at",
+};
 export interface Filters {
   owner?: string;
   area: string;
@@ -53,7 +60,7 @@ export function resultQuery(
   db: SupabaseClient,
   f: Filters,
   countRows = true,
-  sort: "recent" | "oldest" | "grade" = "recent",
+  sort: ResultSort = "recent",
 ) {
   const count = countRows ? ("exact" as const) : undefined;
   const source =
@@ -70,8 +77,9 @@ export function resultQuery(
           .select(resultColumns)
       : db.from("results").select(resultColumns, { count });
   let q = source
-    .order(sort === "grade" ? "grade" : "updated_at", {
+    .order(sortColumns[sort], {
       ascending: sort === "oldest",
+      nullsFirst: false,
     })
     .order("owner_id")
     .order("id");

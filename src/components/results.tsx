@@ -14,6 +14,7 @@ import {
   resultQuery,
   type Filters,
   type ResultRow,
+    type ResultSort,
 } from "@/lib/result-query";
 import type { Answer, Item, Version } from "@/lib/domain";
 import { AnswerReview } from "./answer-review";
@@ -100,7 +101,7 @@ export function Results({ mode, target }: { mode: string; target?: string }) {
   );
   const resultsRequestRef = useRef(0);
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
-  const [sortOrder, setSortOrder] = useState<"recent" | "oldest" | "grade">(
+  const [sortOrder, setSortOrder] = useState<ResultSort>(
     "recent",
   );
   const [loadingResults, setLoadingResults] = useState(true);
@@ -1148,6 +1149,7 @@ export function Results({ mode, target }: { mode: string; target?: string }) {
                 }}
               >
                 <option value="recent">Actualización más reciente</option>
+                <option value="scan">Escaneo más reciente</option>
                 <option value="oldest">Actualización más antigua</option>
                 <option value="grade">Nota registrada más alta</option>
               </select>
