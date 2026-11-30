@@ -39,6 +39,7 @@ async function main() {
     "015_admin_membership.sql",
     "016_home_activity.sql",
     "017_result_navigation_indexes.sql",
+    "018_delete_student.sql",
   ])
     await db.exec(await readFile(`supabase/migrations/${name}`, "utf8"));
   const u = "11111111-1111-4111-8111-111111111111",
@@ -653,6 +654,13 @@ async function main() {
     /Solo un administrador/,
   );
   ok("Solo otro administrador retira una cuenta; el acceso termina y se conserva su historial");
+  await asUser(u);
+  await db.query("insert into students(id,code,first_names,last_names) values('to-remove','rm','Ana','Prueba')");
+  const emptyHistory = { scans: 0, results: 0, grades: 0 };
+  assert.deepEqual((await db.query("select delete_student('to-remove') as summary")).rows, [{summary: emptyHistory}]);
+  await assert.rejects(() => db.query("select delete_student('to-remove', '{}'::jsonb)"), /historial cambió/);
+  await db.query("select delete_student('to-remove', $1::jsonb)", [JSON.stringify(emptyHistory)]);
+  assert.equal((await db.query("select id from students where id='to-remove'")).rows.length, 0);
   await asUser(admin);
   await db.exec("reset role");
   await db.query("update auth.sessions set created_at = now() - interval '8 hours' where id = $1", [admin]);

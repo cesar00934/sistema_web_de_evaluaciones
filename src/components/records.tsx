@@ -2,7 +2,8 @@
 import { TABLE_PAGE_SIZE } from "./common";
 import { PrivateImage } from "./private-image";
 import { useTabState } from "./use-tab-state";
-import { useState } from "react";
+import { DeleteConfirmation } from "./delete-confirmation";
+import { useRef, useState } from "react";
 import {
   Heading,
   Empty,
@@ -54,6 +55,34 @@ export function Records({ module }: { module: "alumnos" | "preguntas" }) {
     page,
     orderColumn,
   );
+  const deleteDialogRef = useRef<HTMLDialogElement>(null);
+  const [removal, setRemoval] = useState<{ student: Row; summary: { scans: number; results: number; grades: number } } | null>(null);
+  async function removeStudent(student: Row, confirm = false) {
+    setBusy(true);
+    setMessage("");
+    try {
+      const { db } = await requireUser();
+      const { data, error } = await db.rpc("delete_student", {
+        p_student: student.id,
+        p_confirmed: confirm ? removal!.summary : null,
+      });
+      if (error) throw error;
+      if (!confirm) {
+        setRemoval({ student, summary: data });
+        deleteDialogRef.current?.showModal();
+        return;
+      }
+      setRemoval(null);
+      if (editing?.id === student.id) setEditing(null);
+      if (page > 0 && rows.length === 1) setPage(page - 1);
+      else await load();
+      setMessage("Alumno eliminado.");
+    } catch (err) {
+      setMessage(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
   async function save(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget,
@@ -668,6 +697,9 @@ export function Records({ module }: { module: "alumnos" | "preguntas" }) {
                       >
                         Editar
                       </button>
+                      {table === "students" && (
+                        <button className="danger" disabled={busy} onClick={() => void removeStudent(r)}>Eliminar</button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -677,6 +709,14 @@ export function Records({ module }: { module: "alumnos" | "preguntas" }) {
         )}
         <Pager page={page} count={count} setPage={setPage} />
       </section>
+      {table === "students" && <DeleteConfirmation
+        dialogRef={deleteDialogRef}
+        title="¿Eliminar alumno?"
+        description={removal && (removal.summary.scans || removal.summary.results || removal.summary.grades)
+          ? `Este alumno tiene ${removal.summary.scans} hojas escaneadas, ${removal.summary.results} resultados y ${removal.summary.grades} calificaciones manuales. Se eliminarán junto con su registro.`
+          : "Este alumno no tiene hojas escaneadas, resultados ni calificaciones manuales. Se eliminará su registro."}
+        onConfirm={() => removal && void removeStudent(removal.student, true)}
+      ><strong>{removal?.student.last_names}, {removal?.student.first_names}</strong></DeleteConfirmation>}
     </>
   );
 }
