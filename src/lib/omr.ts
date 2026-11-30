@@ -47,7 +47,7 @@ export function homography(from: Point[], to: Point[]) {
     };
   };
 }
-function markers(image: Raster, g: Uint8Array): Point[] {
+function markers(image: Pick<Raster, "width" | "height">, g: Uint8Array): Point[] {
   const { width: w, height: h } = image,
     stride = w + 1,
     integral = new Float64Array(stride * (h + 1)),
@@ -182,9 +182,28 @@ export function processOmr(
   page: SheetPage,
   keepNormalized = true,
 ): { answers: Answer[]; normalized: Raster | null; printedRows: number } {
-  const g = gray(image),
-    points = markers(image, g),
-    w = 1000,
+  const g = gray(image);
+  if (Math.min(image.width, image.height) >= 1200) {
+    const width = Math.floor(image.width / 2);
+    const height = Math.floor(image.height / 2);
+    const small = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++)
+        small[y * width + x] = g[2 * y * image.width + 2 * x];
+    try {
+      const points = markers({ width, height }, small).map(({ x, y }) => ({
+        x: 2 * x, y: 2 * y,
+      }));
+      return readGrid(image, g, points, page, keepNormalized);
+    } catch {
+      // Recover small or blurred registration marks using the full raster.
+    }
+  }
+  return readGrid(image, g, markers(image, g), page, keepNormalized);
+}
+
+function readGrid(image: Raster, g: Uint8Array, points: Point[], page: SheetPage, keepNormalized: boolean) {
+  const w = 1000,
     h = 1414;
   const map = homography(
     [
@@ -234,9 +253,9 @@ export function processOmr(
       }
   const at = (x: number, y: number) =>
     lum[Math.max(0, Math.min(h - 1, y)) * w + Math.max(0, Math.min(w - 1, x))];
-  function sample(row: number, option: number, dx = 0, dy = 0) {
-    const cx = Math.round(((G.firstX + option * G.option) / G.width) * w) + dx,
-      cy = Math.round(((G.firstY + row * G.row) / G.height) * h) + dy;
+  function sample(row: number, option: number) {
+    const cx = Math.round(((G.firstX + option * G.option) / G.width) * w),
+      cy = Math.round(((G.firstY + row * G.row) / G.height) * h);
     const inner = Math.max(3, Math.round((4 / G.width) * w)),
       start = Math.max(inner + 3, Math.round((9 / G.width) * w)),
       outer = Math.max(start + 2, Math.round((13 / G.width) * w));
@@ -305,17 +324,14 @@ export function processOmr(
     throw Error(
       `Cuadrícula no confirmada: ${printedRows} filas, se esperaban ${page.items.length}. Revisa la página.`,
     );
-  const tolerance = Math.round((3 / G.width) * w),
-    answers = page.items.map((i, row) => {
-      const d = Array.from({ length: i.optionCount }, (_, o) =>
-        Math.max(
-          ...[-tolerance, 0, tolerance].flatMap((dy) =>
-            [-tolerance, 0, tolerance].map((dx) => sample(row, o, dx, dy)),
-          ),
-        ),
-      );
-      return { questionId: i.questionId, ...classify(d) };
-    });
+  const answers = page.items.map((item, row) => {
+    // Compare interiors with nearby paper. Searching for the darkest offset
+    // admits the printed outline, particularly on unfilled bubbles.
+    const contrasts = Array.from({ length: item.optionCount }, (_, option) =>
+      sample(row, option),
+    );
+    return { questionId: item.questionId, ...classify(contrasts, 0.16, 0.12) };
+  });
   answers.push(
     ...page.written.map((i) => ({
       questionId: i.questionId,

@@ -56,7 +56,7 @@ test("Review explains missing, replaced, double, blank and ambiguous readings wi
         answers: [{ ...scan.answers[0], selected: null, status: "blank" }],
       },
     ]).score,
-    0,
+    null,
   );
   assert.equal(optionLabel(item, 0, q), "Verdadero");
   assert.equal(optionLabel(item, 1, q), "Falso");

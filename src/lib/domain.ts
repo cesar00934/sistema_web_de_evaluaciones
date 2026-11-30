@@ -228,7 +228,7 @@ export function calculate(
     } else if (
       i.type === "openResponse" ||
       !a ||
-      ["ambiguous", "multiple", "manualReview"].includes(a.status)
+      a.status !== "answered"
     )
       pending++;
     else if (a.status === "answered" && a.selected === i.correctOptionIndex)

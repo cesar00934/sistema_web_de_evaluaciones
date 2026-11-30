@@ -41,6 +41,10 @@ export function locateSheet(context: ScanContext) {
   const left = Math.floor(width * 0.52);
   const cropWidth = width - left;
   const cropHeight = Math.ceil(height * 0.38);
+  if (cropWidth > 640) {
+    const preview = decode(left, 0, cropWidth, cropHeight, 640 / cropWidth);
+    if (preview) return preview;
+  }
   const first = decode(left, 0, cropWidth, cropHeight);
   if (first) return first;
   if (cropWidth <= 600) {

@@ -20,7 +20,7 @@ const q = questionSchema.parse({
   correctOptionIndex: 1,
   score: 2,
 });
-test("Scoring keeps precision and blank counts zero without pending", () => {
+test("Scoring keeps precision and leaves an unreviewed blank pending", () => {
   const items = sheetLayout([q]).flatMap((p) => p.items);
   assert.equal(
     calculate(
@@ -42,7 +42,7 @@ test("Scoring keeps precision and blank counts zero without pending", () => {
       ],
       {},
     ).pending,
-    0,
+    1,
   );
   assert.equal(questionScore("automatic20", 1, 3), 20 / 3);
   assert.equal(questionScore("customTotal", 1, 3, 40), 40 / 3);
@@ -191,15 +191,15 @@ test("Projective transform respects four correspondences", () => {
     assert.ok(Math.abs(t.y - target[i].y) < 1e-8);
   });
 });
-function synthetic(): Raster {
+function synthetic(pencil = 0): Raster {
   const width = 1000,
     height = 1414,
     data = new Uint8ClampedArray(width * height * 4).fill(255);
-  const rect = (x: number, y: number, w: number, h: number) => {
+  const rect = (x: number, y: number, w: number, h: number, shade = 0) => {
     for (let yy = y; yy < y + h; yy++)
       for (let xx = x; xx < x + w; xx++) {
         const i = (yy * width + xx) * 4;
-        data[i] = data[i + 1] = data[i + 2] = 0;
+        data[i] = data[i + 1] = data[i + 2] = shade;
       }
   };
   const sx = width / 595.28,
@@ -222,12 +222,17 @@ function synthetic(): Raster {
     for (let y = -12; y <= 12; y++)
       for (let x = -12; x <= 12; x++) {
         const d = Math.hypot(x, y);
-        if ((d > 9.8 && d < 11.6) || (o === 1 && d < 6.5))
-          rect(cx + x, cy + y, 1, 1);
+        if (d > 9.8 && d < 11.6) rect(cx + x, cy + y, 1, 1);
+        if (o === 1 && d < 8) rect(cx + x, cy + y, 1, 1, pencil);
       }
   }
   return { width, height, data };
 }
+test("A light pencil fill is distinguishable from empty printed circles", () => {
+  const page = sheetLayout([q])[0];
+  assert.equal(processOmr(synthetic(200), page, false).answers[0].selected, 1);
+  assert.equal(processOmr(synthetic(255), page, false).answers[0].status, "blank");
+});
 test("Real OMR reads marked pixels; missing markers refuse invented answers", () => {
   const image = synthetic(),
     page = sheetLayout([q])[0],

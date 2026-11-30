@@ -57,7 +57,7 @@ export function itemReading(item: Item, scans: ReadingScan[]) {
         : (answer?.status ?? "ambiguous");
   const pending =
     item.type === "openResponse" ||
-    ["missing", "conflict", "ambiguous", "multiple", "manualReview"].includes(
+    ["missing", "conflict", "blank", "ambiguous", "multiple", "manualReview"].includes(
       state,
     );
   const score = pending

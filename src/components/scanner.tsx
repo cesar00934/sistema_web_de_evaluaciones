@@ -144,16 +144,21 @@ export function Scanner() {
     const errors: string[] = [];
     const verifiedVersions = new Map<string, Version>();
     try {
-      for (const file of files) {
+      for (const source of files) {
         let url = "";
         try {
-          if (!file.size || file.size > 20 * 1024 * 1024)
+          if (!source.size || source.size > 20 * 1024 * 1024)
             throw Error("Usa imágenes de hasta 20 MB.");
           if (
-            file.type &&
-            !["image/jpeg", "image/png", "image/webp"].includes(file.type)
+            source.type &&
+            !["image/jpeg", "image/png", "image/webp"].includes(source.type)
           )
             throw Error("Usa JPG, PNG o WebP.");
+          // Mobile pickers can revoke the gallery handle before the worker starts.
+          const file = new File([await source.arrayBuffer()], source.name, {
+            type: source.type,
+            lastModified: source.lastModified,
+          });
           url = URL.createObjectURL(file);
           const img = new Image();
           img.src = url;
@@ -218,7 +223,10 @@ export function Scanner() {
           setSelectedImage(item.id);
         } catch (e) {
           if (url) URL.revokeObjectURL(url);
-          errors.push(`${file.name}: ${errorText(e)}`);
+          const message = e instanceof DOMException && e.name === "NotReadableError"
+            ? "Vuelve a seleccionar la foto para permitir su lectura."
+            : errorText(e);
+          errors.push(`${source.name}: ${message}`);
         }
       }
       if (mounted.current) setMessage(errors.join(" · "));
@@ -362,11 +370,11 @@ export function Scanner() {
         } = batch[i];
         if (!assignedVersion || !identity || detectionError)
           throw Error("La hoja debe tener un QR válido antes de procesarla.");
-        const result = await recognize(
-          file,
-          assignedVersion,
-          identity.pageNumber,
-        );
+        const [result, verifiedSession] = await Promise.all([
+          recognize(file, assignedVersion, identity.pageNumber),
+          session ?? requireUser(),
+        ]);
+        session = verifiedSession;
         if (!result.ok) throw Error(result.error);
         if (result.page !== identity.pageNumber)
           throw Error("La página reconocida no coincide con el QR.");
@@ -409,7 +417,6 @@ export function Scanner() {
           ...full,
           state: result.warning || "Guardando respuestas…",
         });
-        session ??= await requireUser();
         await persist(full, "reject", session);
         removePending(batch[i].id);
       } catch (e) {
@@ -488,10 +495,10 @@ export function Scanner() {
               capture="environment"
               hidden
               disabled={busy || preparing}
-              onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                event.currentTarget.value = "";
-                if (file) void stage([file]);
+              onChange={async (event) => {
+                const input = event.currentTarget;
+                if (input.files) await stage(Array.from(input.files));
+                input.value = "";
               }}
             />
             {streaming && (
@@ -510,9 +517,10 @@ export function Scanner() {
                 hidden
                 accept="image/jpeg,image/png,image/webp"
                 disabled={busy || preparing}
-                onChange={(e) => {
-                  if (e.target.files) void stage(Array.from(e.target.files));
-                  e.target.value = "";
+                onChange={async (event) => {
+                  const input = event.currentTarget;
+                  if (input.files) await stage(Array.from(input.files));
+                  input.value = "";
                 }}
               />
             </label>
