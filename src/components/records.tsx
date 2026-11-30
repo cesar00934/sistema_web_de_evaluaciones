@@ -29,6 +29,7 @@ type Row = {
   payload?: Question;
   archived?: boolean;
 };
+const studentNameColumns = ["first_names", "last_names"] as const;
 const columns = {
   students: "id,code,first_names,last_names,level,grade,section,active",
   questions: "id,prompt,area,topic,archived,payload",
@@ -51,7 +52,7 @@ export function Records({ module }: { module: "alumnos" | "preguntas" }) {
     table,
     columns[table],
     search,
-    orderColumn,
+    table === "students" ? studentNameColumns : orderColumn,
     page,
     orderColumn,
   );
@@ -632,7 +633,7 @@ export function Records({ module }: { module: "alumnos" | "preguntas" }) {
             aria-label="Buscar registros"
             className="search"
             placeholder={
-              table === "students" ? "Buscar por apellido…" : "Buscar…"
+              table === "students" ? "Buscar por nombre o apellido…" : "Buscar…"
             }
             value={search}
             onChange={(e) => {

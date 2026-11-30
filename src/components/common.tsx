@@ -82,7 +82,7 @@ export function useRows<T>(
   table: string,
   columns: string,
   filter: string,
-  searchColumn: string,
+  searchColumn: string | readonly string[],
   page: number,
   order = "id",
   onlyWhenNull?: string,
@@ -113,7 +113,12 @@ export function useRows<T>(
     if (onlyWhenNull) query = query.is(onlyWhenNull, null);
     for (const [key, value] of Object.entries(exactFilters ?? {}))
       if (value) query = query.eq(key, value);
-    if (filter)
+    if (typeof searchColumn !== "string") {
+      const terms = filter.normalize("NFC").match(/[\p{L}\p{M}\p{N}’'-]+/gu) ?? [];
+      for (const term of new Set(terms)) {
+        query = query.or(searchColumn.map(column => `${column}.ilike."%${term}%"`).join(","));
+      }
+    } else if (filter)
       query = query.ilike(
         searchColumn,
         `%${filter.replaceAll("%", "").replaceAll("_", "")}%`,
@@ -145,13 +150,13 @@ export function useRows<T>(
   useEffect(() => {
     const t = setTimeout(
       () => void load(),
-      filter || Object.values(exactFilters ?? {}).some(Boolean) ? 250 : 0,
+      filter && Array.isArray(searchColumn) ? 120 : filter || Object.values(exactFilters ?? {}).some(Boolean) ? 250 : 0,
     );
     return () => {
       clearTimeout(t);
       pendingRequest.current?.abort();
     };
-  }, [exactFilters, filter, load]);
+  }, [exactFilters, filter, load, searchColumn]);
   return { rows, count, error, loading, load };
 }
 export function download(data: Blob, name: string) {
