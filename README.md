@@ -1,4 +1,4 @@
-# CRAMER EVAL · Web
+# CRAMER EVAL · Web.
 
 Aplicación Next.js 16.4.6, React, TypeScript y Supabase. Toda la implementación está en esta carpeta; el código Flutter se conserva. No usa datos simulados en la aplicación. Sin configurar Supabase, muestra instrucciones de configuración y bloquea el sistema.
 
