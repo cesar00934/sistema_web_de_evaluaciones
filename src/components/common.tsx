@@ -78,6 +78,12 @@ export function Pager({
     </div>
   );
 }
+export const studentNameColumns = ["first_names", "last_names"] as const;
+
+export function searchTerms(filter: string) {
+  return filter.normalize("NFC").match(/[\p{L}\p{M}\p{N}’'-]+/gu) ?? [];
+}
+
 export function useRows<T>(
   table: string,
   columns: string,
@@ -114,7 +120,7 @@ export function useRows<T>(
     for (const [key, value] of Object.entries(exactFilters ?? {}))
       if (value) query = query.eq(key, value);
     if (typeof searchColumn !== "string") {
-      const terms = filter.normalize("NFC").match(/[\p{L}\p{M}\p{N}’'-]+/gu) ?? [];
+      const terms = searchTerms(filter);
       for (const term of new Set(terms)) {
         query = query.or(searchColumn.map(column => `${column}.ilike."%${term}%"`).join(","));
       }

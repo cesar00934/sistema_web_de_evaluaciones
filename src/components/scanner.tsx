@@ -1,7 +1,14 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { Camera, Upload, ScanLine } from "lucide-react";
-import { Heading, useRows, requireUser, errorText } from "./common";
+import {
+  Heading,
+  useRows,
+  requireUser,
+  errorText,
+  searchTerms,
+  studentNameColumns,
+} from "./common";
 import { browserClient } from "@/lib/supabase/client";
 import { sheetLayout, type Version, type Answer } from "@/lib/domain";
 import { recognize } from "@/lib/worker-client";
@@ -61,13 +68,17 @@ export function Scanner() {
     "students",
     "id,first_names,last_names,grade,section",
     sQuery.trim(),
-    "last_names",
+    studentNameColumns,
     0,
     "last_names",
   );
-  const studentSearch = sQuery.trim().toLocaleLowerCase("es");
+  const studentSearch = searchTerms(sQuery.toLocaleLowerCase("es"));
   const suggestions = students.rows.filter((candidate) =>
-    candidate.last_names.toLocaleLowerCase("es").includes(studentSearch),
+    studentSearch.every((term) =>
+      studentNameColumns.some((column) =>
+        candidate[column].normalize("NFC").toLocaleLowerCase("es").includes(term),
+      ),
+    ),
   );
   useEffect(() => {
     mounted.current = true;
@@ -610,12 +621,12 @@ export function Scanner() {
             )}
             <div className="scan-student-search">
               <label>
-                Buscar alumno por apellido
+                Buscar alumno por nombre o apellido
                 <input
                   type="search"
                   autoComplete="off"
                   value={sQuery}
-                  placeholder="Apellido…"
+                  placeholder="Nombre o apellido…"
                   disabled={busy}
                   onChange={(event) => {
                     setConfirmedStudent(null);
@@ -623,7 +634,7 @@ export function Scanner() {
                   }}
                 />
               </label>
-              {studentSearch &&
+              {studentSearch.length > 0 &&
                 (suggestions.length ? (
                   <ul
                     className="scan-student-suggestions"

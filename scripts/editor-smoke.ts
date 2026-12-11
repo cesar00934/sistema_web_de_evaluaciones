@@ -731,7 +731,7 @@ async function main() {
     });
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto(`${base}/scanner`);
-    const upload = page.locator('input[type="file"]'),
+    const upload = page.getByLabel("Cargar imágenes", { exact: true }),
       scanButton = page.getByRole("button", {
         name: "Escanear y guardar",
         exact: true,
@@ -749,7 +749,16 @@ async function main() {
       .waitFor();
     assert.equal(workerStarts, 0);
     assert.equal(commits, 0);
-    await page.getByLabel("Buscar alumno por apellido").fill("Pér");
+    const studentLookup = page.getByLabel("Buscar alumno por nombre o apellido");
+    const nameQuery = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return url.pathname === "/rest/v1/students" && url.searchParams
+        .getAll("or").includes('(first_names.ilike."%Ana%",last_names.ilike."%Ana%")');
+    });
+    await studentLookup.fill("Ana");
+    await nameQuery;
+    await page.getByRole("button", { name: /Pérez, Ana/ }).waitFor();
+    await studentLookup.fill("Ana Pér");
     await page.getByRole("button", { name: /Pérez, Ana/ }).click();
     await page
       .getByRole("alert")
@@ -861,7 +870,7 @@ async function main() {
       0,
     );
     assert.equal(await scanButton.isDisabled(), true);
-    await page.getByLabel("Buscar alumno por apellido").fill("Pér");
+    await page.getByLabel("Buscar alumno por nombre o apellido").fill("Pér");
     await page.getByRole("button", { name: /Pérez, Ana/ }).click();
     await page.waitForFunction(
       () =>

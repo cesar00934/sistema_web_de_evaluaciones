@@ -8,6 +8,7 @@ import {
   Heading,
   Empty,
   Pager,
+  studentNameColumns,
   useRows,
   requireUser,
   errorText,
@@ -29,7 +30,6 @@ type Row = {
   payload?: Question;
   archived?: boolean;
 };
-const studentNameColumns = ["first_names", "last_names"] as const;
 const columns = {
   students: "id,code,first_names,last_names,level,grade,section,active",
   questions: "id,prompt,area,topic,archived,payload",
