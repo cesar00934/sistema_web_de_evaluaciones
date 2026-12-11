@@ -237,6 +237,30 @@ test("PDF mixed exam, keys and separate sheets generate valid A4 documents", asy
     JSON.stringify({ exam, version }, null, 2),
   );
 });
+test("Saved versions with missing or null subtitles remain downloadable", async () => {
+  // The download route reads stored JSON directly, including older question snapshots.
+  const saved: Version = JSON.parse(
+    JSON.stringify({
+      ...version,
+      questions: [
+        { ...questions[0], subtitle: undefined },
+        { ...questions[1], subtitle: null },
+        { ...questions[2], subtitle: "  Relaciona  " },
+        questions[3],
+      ],
+    }),
+  );
+  for (const [mode, count] of [
+    ["sheet", 3],
+    ["original", 1],
+    ["answers", 2],
+    ["keys", 1],
+  ] as const) {
+    const bytes = await generatePdf(exam, saved, "COLEGIO CRAMER", mode);
+    assert.equal((await PDFDocument.load(bytes)).getPageCount(), count, mode);
+  }
+});
+
 test("Long question text wraps to further pages without lost question content", async () => {
   const q = {
       ...questions[0],

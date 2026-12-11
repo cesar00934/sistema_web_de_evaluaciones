@@ -712,7 +712,7 @@ export async function renderInstitutionalQuestions(
       batch.map((question, index) => questionOps(question, i + index, 0)),
     );
     for (const [index, question] of questions.entries()) {
-      const nextSubtitle = batch[index].subtitle.trim();
+      const nextSubtitle = batch[index].subtitle?.trim() ?? "";
       if (!nextSubtitle || nextSubtitle === subtitle) {
         measured.push(question);
         continue;
