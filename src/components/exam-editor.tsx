@@ -17,6 +17,7 @@ import {
   type Question,
 } from "@/lib/domain";
 import { browserClient } from "@/lib/supabase/client";
+import { evaluationQuestionIds } from "@/lib/evaluation";
 const pageSize = 10;
 const tabs = [
   "Datos académicos",
@@ -1262,7 +1263,7 @@ export function ExamEditor({ target }: { target?: string }) {
                         })}
                       </td>
                       <td>{r.bimester}</td>
-                      <td>{r.question_ids.length}</td>
+                      <td>{evaluationQuestionIds(r).length}</td>
                       <td className="evaluation-actions">
                         <div className="actions">
                           <button

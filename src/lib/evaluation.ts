@@ -13,14 +13,12 @@ export const evaluationSchema = z
     teacher_id: z.string().nullable().optional(),
     scale_maximum: z.number().finite().positive().max(10000),
     revision: z.number().int().nonnegative().default(0),
-    settings: z.record(z.string(), z.unknown()).and(
-      z.object({
-        localQuestions: z.array(questionSchema).max(250),
-        scoringMode: z.enum(["manual", "automatic20", "customTotal"]),
-        total: z.number().finite().positive().max(10000),
-        columns: z.union([z.literal(1), z.literal(2)]),
-      }),
-    ),
+    settings: z.looseObject({
+      localQuestions: z.array(questionSchema.loose()).max(250),
+      scoringMode: z.enum(["manual", "automatic20", "customTotal"]),
+      total: z.number().finite().positive().max(10000),
+      columns: z.union([z.literal(1), z.literal(2)]),
+    }),
     bankIds: z.array(z.string()).max(250).default([]),
   })
   .superRefine((e, c) => {
@@ -33,12 +31,21 @@ export const evaluationSchema = z
         message: "Pregunta del banco fuera de la evaluación",
       });
   });
+type EvaluationQuestions = Pick<Exam, "question_ids" | "settings">;
+
+export function evaluationQuestionIds(exam: EvaluationQuestions): string[] {
+  if (exam.question_ids.length) return exam.question_ids;
+  // Older evaluations stored the questions in order without a separate ID list.
+  const local = exam.settings.localQuestions;
+  return Array.isArray(local) ? local.map((q: Question) => q.id) : [];
+}
+
 export function questionsForEvaluation(
-  exam: Pick<Exam, "question_ids" | "settings">,
+  exam: EvaluationQuestions,
   bank: { id: string; payload: Question }[],
 ) {
   const local = (exam.settings.localQuestions ?? []) as Question[];
-  return exam.question_ids.map((id) => {
+  return evaluationQuestionIds(exam).map((id) => {
     const q =
       local.find((q) => q.id === id) ?? bank.find((q) => q.id === id)?.payload;
     if (!q) throw Error(`No existe la pregunta ${id}`);

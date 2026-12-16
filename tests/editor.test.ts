@@ -83,3 +83,66 @@ test("Bank save is explicit and evaluation payload validates question keys", () 
     }),
   );
 });
+test("Numeric alternatives are saved as text for selected and local-only questions", () => {
+  const q = {
+    id: "q",
+    type: "multipleChoice",
+    prompt: "¿Cuánto es 60 × 3?",
+    options: [0, 180, -1.5, "001"],
+    correctOptionIndex: 1,
+    createdAt: "2026-11-01",
+  };
+  const exam = {
+    id: "e",
+    title: "Examen",
+    area: "MATEMÁTICA",
+    level: "PRIMARIA",
+    grade: "2",
+    section: "A",
+    bimester: "II",
+    unit: "2",
+    scale_maximum: 20,
+    bankIds: ["q"],
+    settings: {
+      localQuestions: [q, { ...q, id: "local" }],
+      scoringMode: "manual",
+      total: 40,
+      columns: 2,
+      institutional: { headerFirst: "builtin:1.jpg" },
+    },
+  };
+  const saved = evaluationSchema.parse(exam);
+  assert.deepEqual(saved.bankIds, ["q"]);
+  assert.deepEqual(saved.settings.institutional, exam.settings.institutional);
+  for (const question of saved.settings.localQuestions) {
+    assert.deepEqual(question.options, ["0", "180", "-1.5", "001"]);
+    assert.equal(question.correctOptionIndex, 1);
+    assert.equal(question.createdAt, q.createdAt);
+  }
+  const legacy = questionsForEvaluation(
+    { question_ids: [], settings: exam.settings },
+    [],
+  );
+  assert.deepEqual(legacy.map((item) => item.id), ["q", "local"]);
+  assert.deepEqual(legacy[0].options, saved.settings.localQuestions[0].options);
+  const explicit = questionsForEvaluation(
+    { question_ids: ["local"], settings: exam.settings },
+    [],
+  );
+  assert.deepEqual(explicit.map((item) => item.id), ["local"]);
+  assert.deepEqual(q.options, [0, 180, -1.5, "001"]);
+  assert.throws(() =>
+    evaluationSchema.parse({
+      ...exam,
+      settings: {
+        ...exam.settings,
+        localQuestions: [{ ...q, correctOptionIndex: 4 }],
+      },
+    }),
+  );
+  for (const invalid of [null, true, {}, [], Infinity, ""]) {
+    assert.throws(() =>
+      questionSchema.parse({ ...q, options: [invalid, 180] }),
+    );
+  }
+});

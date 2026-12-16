@@ -34,6 +34,8 @@ Resultados en `artifacts/load-local.json`. No incluyen red, Supabase/Vercel, cá
 
 ## Reproducir PDF y Worker
 
+Para ejecutar `npm run test:editor`, ten Chrome y Poppler (`pdftoppm`) disponibles. La prueba convierte las hojas OMR del PDF en imágenes para el escáner. También comprueba que, al cambiar el nivel y la dificultad en una evaluación con alternativas numéricas, solo las preguntas marcadas se copien al banco.
+
 Después de `npm test`, ejecuta `npm run test:worker` con Poppler (`pdftoppm`) y Chrome disponibles. La prueba renderiza la hoja de respuestas del PDF, añade una marca conocida, genera fotos JPEG en tres orientaciones y comprueba el rechazo de una hoja sin QR y de asignaciones incompatibles. Playwright sirve los archivos localmente mediante rutas interceptadas. `CHROME_PATH` permite elegir otro ejecutable Chromium.
 
 Con Dart/Flutter y la caché del paquete `pdf` 3.11.3 disponibles, ejecuta `python scripts/flutter-pdf-reference.py` después de `npm test`. Requiere `pdfplumber`. Genera `artifacts/pdf/flutter-reference.pdf` a partir del cuerpo del generador original, sin modificar Flutter, y compara con `layout-web.pdf`. El JSON en `artifacts/flutter-reference/comparison.json` conserva medidas y alcance. Se usan Roboto 12 para enunciados, Roboto 10 para alternativas/VF/títulos de columnas, Roboto 9 para relaciones, Cambria Bold 11 para subtítulos y Cambria 10 para los datos. Los márgenes originales son 25/25/25/5 pt. Los textos extensos de la web se ajustan a su columna para evitar invadir la contigua; el motor Dart puede desbordar algunos de esos textos. Las hojas OMR conservan su pie por debajo de los marcadores.

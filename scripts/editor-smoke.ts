@@ -4,6 +4,7 @@ import { reportSpreadsheet } from "../src/lib/report-spreadsheet";
 import { chromium } from "@playwright/test";
 import { PGlite } from "@electric-sql/pglite";
 import { build } from "esbuild";
+import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
@@ -12,6 +13,7 @@ import { generatePdf } from "../src/lib/pdf";
 import {
   questionSchema,
   sheetLayout,
+  type Exam,
   type Question,
   type Version,
 } from "../src/lib/domain";
@@ -19,6 +21,7 @@ import { builtInAssets } from "../src/lib/editor-defaults";
 const owner = "11111111-1111-4111-8111-111111111111";
 async function main() {
   await mkdir("artifacts/ui", { recursive: true });
+  await mkdir("artifacts/pdf", { recursive: true });
   const db = new PGlite();
   await db.exec(`create role anon;create role authenticated;create schema auth;create table auth.users(id uuid primary key,email text default '',raw_user_meta_data jsonb default '{}');create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;grant usage on schema auth,public to authenticated,anon;grant execute on function auth.uid() to authenticated,anon;
   create schema storage;create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);create table storage.objects(id uuid default gen_random_uuid(),bucket_id text,name text);alter table storage.objects enable row level security;create function storage.foldername(text) returns text[] language sql immutable as $$select string_to_array($1,'/')$$;grant usage on schema storage to authenticated,anon;grant select,insert,update,delete on storage.objects to authenticated;`);
@@ -692,12 +695,27 @@ async function main() {
       path: "artifacts/ui/editor-mobile.png",
       fullPage: true,
     });
-    const examRow = (
-      await db.query<{ id: string; settings: { localQuestions: Question[] } }>(
-        "select id,settings from exams limit 1",
-      )
-    ).rows[0];
-    const scanPages = sheetLayout(examRow.settings.localQuestions);
+    const examRow = (await db.query<Exam>("select * from exams limit 1"))
+      .rows[0];
+    const scanPages = sheetLayout(examRow.settings.localQuestions as Question[]);
+    // A QR alone cannot be scanned as an OMR sheet. Use the actual PDF and grid.
+    async function answerSheet(versionId: string) {
+      const { rows } = await db.query<Version>(
+        "select * from versions where id=$1",
+        [versionId],
+      );
+      const input = await generatePdf(
+        examRow,
+        rows[0],
+        "COLEGIO CRAMER",
+        "answers",
+      );
+      return execFileSync(
+        "pdftoppm",
+        ["-singlefile", "-r", "145", "-png", "-"],
+        { input, windowsHide: true },
+      );
+    }
     await db.query(
       "insert into students(id,code,first_names,last_names,grade,section) values('scanner-student','scanner-code','Ana','Pérez','1','A')",
     );
@@ -775,10 +793,7 @@ async function main() {
     await upload.setInputFiles({
       name: "hoja-preparada.png",
       mimeType: "image/png",
-      buffer: await QRCode.toBuffer(`CE1|${examRow.id}|scanner-version|1`, {
-        width: 400,
-        margin: 4,
-      }),
+      buffer: await answerSheet("scanner-version"),
     });
     await page
       .getByAltText("Vista previa: hoja-preparada.png", { exact: true })
@@ -842,16 +857,7 @@ async function main() {
           scanPages.length,
         ],
       );
-      const qr = await QRCode.toBuffer(`CE1|${examRow.id}|${id}|1`, {
-        width: 240,
-        margin: 4,
-      });
-      let buffer = await sharp({
-        create: { width: 1000, height: 1400, channels: 4, background: "white" },
-      })
-        .composite([{ input: qr, left: 700, top: 70 }])
-        .png()
-        .toBuffer();
+      let buffer = await answerSheet(id);
       if (id === "auto-b")
         buffer = await sharp(buffer).rotate(90).png().toBuffer();
       qrFiles.push({ name: `${id}.png`, mimeType: "image/png", buffer });
@@ -1189,6 +1195,70 @@ async function main() {
     await firstSavedRow.getByText("Última evaluación guardada", { exact: true }).waitFor();
     await savedExams.getByText("Página 1", { exact: false }).waitFor();
     assert.equal(await savedExams.getByPlaceholder("Buscar evaluación…").inputValue(), "");
+    const numericQuestions = [60, 61].map((n) => ({
+      id: `numeric-${n}`,
+      type: "multipleChoice",
+      prompt: `¿Cuánto es ${n} × 3?`,
+      options: [n * 3, n * 2, n * 4, n + 3],
+      correctOptionIndex: 0,
+      score: 1,
+    }));
+    await db.query(
+      "insert into exams(id,title,settings) values('numeric','Matemática recreativa',$1)",
+      [JSON.stringify({ localQuestions: numericQuestions })],
+    );
+    await page.reload();
+    const numericRow = savedExams.getByRole("row", { name: /Matemática recreativa/ });
+    await numericRow.getByRole("cell", { name: "2", exact: true }).waitFor();
+    await numericRow
+      .getByRole("button", { name: "Editar", exact: true })
+      .click();
+    await editor.locator('input[name="level"]').fill("SECUNDARIA");
+    await editor.getByRole("button", { name: "Preguntas", exact: true }).click();
+    await editor
+      .getByRole("button", { name: "Editar", exact: true })
+      .first()
+      .click();
+    assert.equal(
+      await dialog.getByLabel("Alternativa 1", { exact: true }).inputValue(),
+      "180",
+    );
+    await dialog.getByLabel("Dificultad").selectOption("hard");
+    await dialog
+      .getByRole("button", { name: "Usar en esta evaluación", exact: true })
+      .click();
+    await editor.getByLabel("Guardar también en mi banco").first().check();
+    const [numericSave] = await Promise.all([
+      page.waitForResponse(
+        (response) => response.url() === `${base}/api/evaluations`,
+      ),
+      editor.getByRole("button", { name: "Guardar evaluación" }).click(),
+    ]);
+    assert.equal(numericSave.ok(), true, await numericSave.text());
+    const bankRows = await db.query(
+      "select id, difficulty, payload->'options' as options from questions where id like 'numeric-%'",
+    );
+    assert.deepEqual(bankRows.rows, [
+      {
+        id: "numeric-60",
+        difficulty: "hard",
+        options: ["180", "120", "240", "63"],
+      },
+    ]);
+    const stored = await db.query<{
+      level: string;
+      settings: { localQuestions: Question[] };
+    }>("select level, settings from exams where id='numeric'");
+    assert.equal(stored.rows[0].level, "SECUNDARIA");
+    assert.equal(stored.rows[0].settings.localQuestions[0].difficulty, "hard");
+    assert.deepEqual(
+      stored.rows[0].settings.localQuestions.map((q) => q.options),
+      numericQuestions.map((q) => q.options.map(String)),
+    );
+    await editor
+      .getByRole("button", { name: "Vista previa PDF", exact: true })
+      .click();
+    await editor.locator("iframe").waitFor();
     assert.deepEqual(errors, []);
     const checks = [
       "QR real: versión/página automáticas, imagen girada, lote con dos versiones y página inválida bloqueada; ningún guardado antes del botón",
@@ -1197,6 +1267,7 @@ async function main() {
       "Claves F/V elegidas explícitamente, guardadas y recuperadas",
       "Relacionar: campos A/B y claves por letra, cambio de cantidad, guardado y recuperación, escritorio/móvil",
       "Banco opcional explícito",
+      "Edición de nivel y dificultad con alternativas numéricas y guardado selectivo en el banco",
       "Catálogos y evaluación sobreviven recarga",
       "Encabezados y vista previa PDF real",
       "Editor escritorio/móvil sin errores JS ni desbordamiento",

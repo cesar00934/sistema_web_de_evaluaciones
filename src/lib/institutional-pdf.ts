@@ -456,8 +456,9 @@ export async function renderInstitutionalQuestions(
           font: regular,
           size: 10,
         });
+        // Older saved versions can contain numeric choices, including zero.
         for (const line of wrapText(
-          o,
+          String(o),
           regular,
           10,
           cellWidth - 16 - labelWidth,

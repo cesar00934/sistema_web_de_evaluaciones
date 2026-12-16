@@ -1,12 +1,17 @@
 import { z } from "zod";
 
+const optionSchema = z.union([
+  z.string().min(1).max(3000),
+  z.number().finite().transform(String),
+]);
+
 export const questionSchema = z
   .object({
     id: z.string().min(1).max(128),
     type: z.enum(["multipleChoice", "trueFalse", "matching", "openResponse"]),
     prompt: z.string().trim().min(1).max(12000),
     subtitle: z.string().max(1000).default(""),
-    options: z.array(z.string().min(1).max(3000)).max(8).default([]),
+    options: z.array(optionSchema).max(8).default([]),
     correctOptionIndex: z.number().int().nonnegative().nullable().default(null),
     trueFalseStatements: z.array(z.string().min(1)).max(100).default([]),
     trueFalseAnswers: z.array(z.boolean()).default([]),

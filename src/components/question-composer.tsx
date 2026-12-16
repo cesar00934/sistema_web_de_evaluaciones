@@ -28,7 +28,7 @@ export function blankQuestion() {
   });
 }
 export function QuestionComposer({
-  initial,
+  initial: source,
   onSave,
   onClose,
   bankOnly = false,
@@ -40,6 +40,11 @@ export function QuestionComposer({
   bankOnly?: boolean;
   initialBank?: boolean;
 }) {
+  // Stored questions can omit unused fields. A new draft can still be incomplete.
+  const [initial] = useState(() => {
+    const parsed = questionSchema.safeParse(source);
+    return parsed.success ? parsed.data : source;
+  });
   const draft = `question-${bankOnly ? "bank" : "exam"}-${initial.id}`;
   const [q, setQ, clearQuestion] = useTabState(draft, initial),
     [vfKeys, setVfKeys, clearVf] = useTabState<(boolean | undefined | null)[]>(

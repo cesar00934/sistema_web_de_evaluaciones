@@ -261,6 +261,23 @@ test("Saved versions with missing or null subtitles remain downloadable", async 
   }
 });
 
+test("Saved numeric choices print in order on the exam with its answer sheet", async (t) => {
+  const saved: Version = JSON.parse(
+    JSON.stringify({
+      ...version,
+      questions: [{ ...questions[0], options: [0, 4, "05", -2.5] }],
+    }),
+  );
+  const drawText = t.mock.method(PDFPage.prototype, "drawText");
+  const bytes = await generatePdf(exam, saved, "COLEGIO CRAMER", "sheet");
+  assert.equal((await PDFDocument.load(bytes)).getPageCount(), 2);
+  const text = drawText.mock.calls.map((call) => call.arguments[0]);
+  const first = text.indexOf("a) ");
+  assert.deepEqual(text.slice(first, first + 8), [
+    "a) ", "0", "b) ", "4", "c) ", "05", "d) ", "-2.5",
+  ]);
+});
+
 test("Long question text wraps to further pages without lost question content", async () => {
   const q = {
       ...questions[0],

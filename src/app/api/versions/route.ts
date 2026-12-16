@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { authenticated, serverClient } from "@/lib/supabase/server";
 import { sheetLayout, questionScore, type Question } from "@/lib/domain";
 import { z } from "zod";
-import { questionsForEvaluation } from "@/lib/evaluation";
+import { evaluationQuestionIds, questionsForEvaluation } from "@/lib/evaluation";
 import { institutionalDefaults } from "@/lib/editor-defaults";
 import { createHash } from "node:crypto";
 export async function POST(request: NextRequest) {
@@ -53,7 +53,7 @@ export async function POST(request: NextRequest) {
       .eq("id", input.examId)
       .is("archived_at", null)
       .single();
-    const [{ user }, { data: exam, error }, candidate] = await Promise.all([
+    const [{ user }, { data: storedExam, error }, candidate] = await Promise.all([
       access,
       examQuery,
       input.automatic && input.revision !== undefined
@@ -63,6 +63,10 @@ export async function POST(request: NextRequest) {
     if (user.id !== owner) throw Error("Acceso no autorizado");
     const loadedAt = performance.now();
     if (error) throw error;
+    const exam = {
+      ...storedExam,
+      question_ids: evaluationQuestionIds(storedExam),
+    };
     const revision = exam.revision;
     function respond(version: { id: string }, created: boolean) {
       return NextResponse.json(
@@ -93,9 +97,7 @@ export async function POST(request: NextRequest) {
         (question) => question.id,
       ),
     );
-    const missingIds = (exam.question_ids as string[]).filter(
-      (id) => !localIds.has(id),
-    );
+    const missingIds = exam.question_ids.filter((id) => !localIds.has(id));
     const savedTeacher = String(exam.settings.teacherName ?? "");
     const [preferencesResult, teacherResult, bankResult] = await Promise.all([
       exam.settings.institution == null || exam.settings.institutional == null
